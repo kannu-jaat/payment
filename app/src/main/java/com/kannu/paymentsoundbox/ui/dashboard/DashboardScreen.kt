@@ -440,7 +440,7 @@ private fun HeroSoundboxCard(
                     val latest = state.stats.lastPayment
                     Text(
                         text = if (latest != null) {
-                            "${AmountFormatter.formatRupees(latest.amountPaise)} •${AmountFormatter.formatRelativeShort(latest.timestamp)}"
+                            "${AmountFormatter.formatRupees(latest.amountPaise)} • ${AmountFormatter.formatRelativeShort(latest.timestamp)}"
                         } else {
                             stringResource(R.string.no_payment_yet)
                         },
@@ -721,7 +721,7 @@ private fun QuickStatusStrip(
         is TtsVoiceStatus.Initializing -> "Loading..."
         is TtsVoiceStatus.Ready -> {
             val offlineTag = if (status.isOfflineVoice) "Offline" else "Standard"
-            "${status.language.shortLabel} •$offlineTag"
+            "${status.language.shortLabel} • $offlineTag"
         }
         is TtsVoiceStatus.HindiVoiceMissing -> "English fallback"
         is TtsVoiceStatus.Unavailable -> "Unavailable"
@@ -915,4 +915,54 @@ private fun RecentAnnouncementsSection(
                             .fillMaxWidth()
                             .padding(vertical = 8.dp)
                             .height(1.dp)
-                            .background(SurfaceBorder.copy(alpha = 0
+                            .background(SurfaceBorder.copy(alpha = 0.7f)),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PaymentPreviewRow(payment: PaymentRecord) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(EmeraldContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ArrowDownward,
+                contentDescription = null,
+                tint = EmeraldPrimary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.label_payment_received),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "${AmountFormatter.formatDateGroupLabel(payment.timestamp)} • ${AmountFormatter.formatTime(payment.timestamp)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextTertiary,
+            )
+        }
+        Text(
+            text = AmountFormatter.formatRupees(payment.amountPaise, showPlus = true),
+            style = MaterialTheme.typography.titleMedium,
+            color = EmeraldPrimaryDeep,
+        )
+    }
+}
