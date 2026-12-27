@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -94,6 +95,7 @@ fun DashboardScreen(
     onToggleService: () -> Unit,
     onTestAnnouncement: () -> Unit,
     onReplayLastPayment: () -> Unit,
+    onReplayPayment: (PaymentRecord) -> Unit,
     onReannounceActiveNotification: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
     onOpenTtsSettings: () -> Unit,
@@ -177,6 +179,7 @@ fun DashboardScreen(
             item {
                 RecentAnnouncementsSection(
                     recentPayments = state.payments.take(4),
+                    onReplayPayment = onReplayPayment,
                     onViewAll = onOpenHistory,
                 )
             }
@@ -322,7 +325,6 @@ private fun HeroSoundboxCard(
             .clip(RoundedCornerShape(26.dp))
             .background(heroBrush),
     ) {
-        // Subtle architectural soundwave circles in the background (no clutter)
         Canvas(modifier = Modifier.matchParentSize()) {
             val center = Offset(size.width * 0.92f, size.height * 0.22f)
             drawCircle(
@@ -838,6 +840,7 @@ private fun StatusMiniCard(
 @Composable
 private fun RecentAnnouncementsSection(
     recentPayments: List<PaymentRecord>,
+    onReplayPayment: (PaymentRecord) -> Unit,
     onViewAll: () -> Unit,
 ) {
     WhiteCard {
@@ -908,7 +911,10 @@ private fun RecentAnnouncementsSection(
         } else {
             Spacer(modifier = Modifier.height(8.dp))
             recentPayments.forEachIndexed { index, payment ->
-                PaymentPreviewRow(payment = payment)
+                PaymentPreviewRow(
+                    payment = payment,
+                    onReplay = { onReplayPayment(payment) },
+                )
                 if (index < recentPayments.lastIndex) {
                     Spacer(
                         modifier = Modifier
@@ -924,13 +930,19 @@ private fun RecentAnnouncementsSection(
 }
 
 @Composable
-private fun PaymentPreviewRow(payment: PaymentRecord) {
+private fun PaymentPreviewRow(
+    payment: PaymentRecord,
+    onReplay: () -> Unit,
+) {
+    val displayTitle = payment.payerName?.takeIf { it.isNotBlank() }
+        ?: stringResource(R.string.label_payment_received)
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(
             modifier = Modifier
@@ -948,10 +960,12 @@ private fun PaymentPreviewRow(payment: PaymentRecord) {
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = stringResource(R.string.label_payment_received),
+                text = displayTitle,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = "${AmountFormatter.formatDateGroupLabel(payment.timestamp)} • ${AmountFormatter.formatTime(payment.timestamp)}",
@@ -964,5 +978,18 @@ private fun PaymentPreviewRow(payment: PaymentRecord) {
             style = MaterialTheme.typography.titleMedium,
             color = EmeraldPrimaryDeep,
         )
+        IconButton(
+            onClick = onReplay,
+            modifier = Modifier
+                .size(34.dp)
+                .testTag("replay_recent_${payment.id}"),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Replay,
+                contentDescription = "Replay announcement",
+                tint = EmeraldPrimary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
