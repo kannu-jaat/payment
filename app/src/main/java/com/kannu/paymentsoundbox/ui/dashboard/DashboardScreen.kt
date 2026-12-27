@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -65,7 +66,6 @@ import com.kannu.paymentsoundbox.R
 import com.kannu.paymentsoundbox.domain.formatter.AmountFormatter
 import com.kannu.paymentsoundbox.domain.model.ListenerConnectionState
 import com.kannu.paymentsoundbox.domain.model.PaymentRecord
-import com.kannu.paymentsoundbox.domain.model.SoundboxLanguage
 import com.kannu.paymentsoundbox.domain.model.TtsVoiceStatus
 import com.kannu.paymentsoundbox.ui.SoundboxUiState
 import com.kannu.paymentsoundbox.ui.components.PrivacyShieldStrip
@@ -93,6 +93,8 @@ fun DashboardScreen(
     state: SoundboxUiState,
     onToggleService: () -> Unit,
     onTestAnnouncement: () -> Unit,
+    onReplayLastPayment: () -> Unit,
+    onReannounceActiveNotification: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
     onOpenTtsSettings: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -126,6 +128,8 @@ fun DashboardScreen(
                     isLive = isLive,
                     onToggleService = onToggleService,
                     onTestAnnouncement = onTestAnnouncement,
+                    onReplayLastPayment = onReplayLastPayment,
+                    onReannounceActiveNotification = onReannounceActiveNotification,
                 )
             }
 
@@ -289,6 +293,8 @@ private fun HeroSoundboxCard(
     isLive: Boolean,
     onToggleService: () -> Unit,
     onTestAnnouncement: () -> Unit,
+    onReplayLastPayment: () -> Unit,
+    onReannounceActiveNotification: () -> Unit,
 ) {
     val activeAlpha by animateFloatAsState(
         targetValue = if (isLive) 1f else 0.92f,
@@ -434,7 +440,7 @@ private fun HeroSoundboxCard(
                     val latest = state.stats.lastPayment
                     Text(
                         text = if (latest != null) {
-                            "${AmountFormatter.formatRupees(latest.amountPaise)} • ${AmountFormatter.formatRelativeShort(latest.timestamp)}"
+                            "${AmountFormatter.formatRupees(latest.amountPaise)} •${AmountFormatter.formatRelativeShort(latest.timestamp)}"
                         } else {
                             stringResource(R.string.no_payment_yet)
                         },
@@ -504,6 +510,77 @@ private fun HeroSoundboxCard(
                         text = stringResource(R.string.action_test_sound),
                         style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onReplayLastPayment,
+                    enabled = state.stats.lastPayment != null,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .testTag("replay_last_payment_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        PureWhite.copy(alpha = if (state.stats.lastPayment != null) 0.40f else 0.18f),
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = PureWhite,
+                        disabledContentColor = PureWhite.copy(alpha = 0.45f),
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Replay,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Replay Last",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onReannounceActiveNotification,
+                    enabled = state.isNotificationAccessGranted,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .testTag("reannounce_active_notification_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        PureWhite.copy(alpha = if (state.isNotificationAccessGranted) 0.40f else 0.18f),
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = PureWhite,
+                        disabledContentColor = PureWhite.copy(alpha = 0.45f),
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.NotificationsActive,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Active Notif",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -644,7 +721,7 @@ private fun QuickStatusStrip(
         is TtsVoiceStatus.Initializing -> "Loading..."
         is TtsVoiceStatus.Ready -> {
             val offlineTag = if (status.isOfflineVoice) "Offline" else "Standard"
-            "${status.language.shortLabel} • $offlineTag"
+            "${status.language.shortLabel} •$offlineTag"
         }
         is TtsVoiceStatus.HindiVoiceMissing -> "English fallback"
         is TtsVoiceStatus.Unavailable -> "Unavailable"
@@ -838,54 +915,4 @@ private fun RecentAnnouncementsSection(
                             .fillMaxWidth()
                             .padding(vertical = 8.dp)
                             .height(1.dp)
-                            .background(SurfaceBorder.copy(alpha = 0.7f)),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PaymentPreviewRow(payment: PaymentRecord) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(EmeraldContainer),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.ArrowDownward,
-                contentDescription = null,
-                tint = EmeraldPrimary,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = stringResource(R.string.label_payment_received),
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = "${AmountFormatter.formatDateGroupLabel(payment.timestamp)} • ${AmountFormatter.formatTime(payment.timestamp)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextTertiary,
-            )
-        }
-        Text(
-            text = AmountFormatter.formatRupees(payment.amountPaise, showPlus = true),
-            style = MaterialTheme.typography.titleMedium,
-            color = EmeraldPrimaryDeep,
-        )
-    }
-}
+                            .background(SurfaceBorder.copy(alpha = 0
