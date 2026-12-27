@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Notification listener configuration metadata for Kannu Payment Soundbox.
+    Note: Android grants NotificationListenerService technical access to notifications
+    posted by apps on the device. Kannu Payment Soundbox immediately ignores all
+    non-selected packages (such as OTPs, WhatsApp, and unrelated apps) in memory
+    without processing, storing, or transmitting their contents.
+-->
+<notification-listener-config>
+    <default-package name="com.phonepe.app" enabled="true" />
+    <optional-package name="com.phonepe.app.business" enabled="false" />
+    <privacy
+        internet="false"
+        stores-raw-text="false"
+        stores-payer-details="false" />
+</notification-listener-config>

@@ -1,0 +1,6 @@
+{
+  "name": "Kannu Payment Soundbox",
+  "description": "Privacy-first offline payment notification voice announcer for PhonePe with Hindi and English speech support, local Room history, and configurable filtering.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

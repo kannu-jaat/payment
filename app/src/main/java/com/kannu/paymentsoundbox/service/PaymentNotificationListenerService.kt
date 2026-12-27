@@ -1,0 +1,117 @@
+package com.kannu.paymentsoundbox.service
+
+import android.app.Notification
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import com.kannu.paymentsoundbox.KannuSoundboxApp
+import com.kannu.paymentsoundbox.domain.model.NotificationParseResult
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/**
+ * System-managed NotificationListenerService for PhonePe incoming payment alerts.
+ *
+ * PRIVACY GUARANTEE:
+ * - Immediately returns for every non-allowed package without inspecting notification extras.
+ * - Never processes or stores OTPs, WhatsApp messages, or unrelated notifications.
+ * - Never saves raw notification text, payer names, or UPI details.
+ * - Persists ONLY (amountPaise, timestamp) into local Room storage.
+ * - Does NOT require a foreground service or INTERNET permission.
+ */
+class PaymentNotificationListenerService : NotificationListenerService() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        _isConnected.value = true
+        (application as? KannuSoundboxApp)?.container?.ttsManager?.ensureInitialized()
+    }
+
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        _isConnected.value = false
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        if (sbn == null) return
+
+        val app = application as? KannuSoundboxApp ?: return
+        val container = app.container
+
+        // Fast privacy gate: ignore non-PhonePe notifications BEFORE reading any extras.
+        val pkg = sbn.packageName ?: return
+        val cachedSettings = container.latestSettingsSnapshot()
+        if (!container.parser.isPackageAllowed(pkg, cachedSettings)) {
+            return
+        }
+
+        // Ignore ongoing/group summary notifications so payments are never double-read.
+        val notification = sbn.notification ?: return
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) {
+            return
+        }
+
+        val extras = notification.extras ?: return
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+        val notificationKey = sbn.key
+        val eventTimestamp = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
+
+        serviceScope.launch {
+            val settings = container.preferencesRepository.getCurrentSettings()
+            if (!settings.isServiceActive) return@launch
+
+            val parseResult = container.parser.parse(
+                packageName = pkg,
+                title = title,
+                text = text,
+                bigText = bigText,
+                settings = settings,
+            )
+
+            if (parseResult !is NotificationParseResult.Accepted) return@launch
+
+            val parsed = parseResult.payment
+            val isDuplicate = container.duplicateFilter.isDuplicate(
+                sourcePackage = parsed.sourcePackage,
+                notificationKey = notificationKey,
+                amountPaise = parsed.amountPaise,
+                windowSeconds = settings.duplicateWindowSeconds,
+                enabled = settings.duplicateFilterEnabled,
+            )
+            if (isDuplicate) return@launch
+
+            // Store ONLY amount (in integer paise) and timestamp.
+            container.paymentRepository.recordPayment(
+                amountPaise = parsed.amountPaise,
+                timestamp = eventTimestamp,
+            )
+
+            if (settings.voiceEnabled) {
+                container.ttsManager.announcePayment(
+                    amountPaise = parsed.amountPaise,
+                    settings = settings,
+                )
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        _isConnected.value = false
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        private val _isConnected = MutableStateFlow(false)
+        val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+    }
+}

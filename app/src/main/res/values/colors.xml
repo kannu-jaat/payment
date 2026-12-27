@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="emerald_primary">#0A6C54</color>
+    <color name="emerald_dark">#066A4E</color>
+    <color name="surface_canvas">#F6F8F7</color>
+    <color name="surface_card">#FFFFFF</color>
+</resources>

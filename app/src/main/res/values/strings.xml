@@ -1,0 +1,118 @@
+<resources>
+    <string name="app_name">Kannu Payment Soundbox</string>
+    <string name="notification_listener_label">Kannu Payment Soundbox Listener</string>
+
+    <!-- Navigation -->
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_history">History</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Header & Status -->
+    <string name="brand_short">Kannu Soundbox</string>
+    <string name="brand_subtitle">Offline payment voice alerts</string>
+    <string name="status_listening">Listening</string>
+    <string name="status_paused">Paused</string>
+    <string name="status_access_needed">Access Needed</string>
+    <string name="status_reconnecting">Connecting</string>
+
+    <!-- Dashboard -->
+    <string name="today_received_label">Today\'s received</string>
+    <string name="payments_today_label">Payments today</string>
+    <string name="last_payment_label">Last payment</string>
+    <string name="no_payment_yet">None yet</string>
+    <string name="action_start_announcing">Start Announcing</string>
+    <string name="action_stop_announcing">Stop Announcing</string>
+    <string name="action_test_sound">Test Sound</string>
+    <string name="card_notification_access">Notification Access</string>
+    <string name="card_voice_engine">Voice Engine</string>
+    <string name="access_granted">Granted</string>
+    <string name="access_required">Required</string>
+    <string name="action_grant_access">Grant Notification Access</string>
+    <string name="action_open_settings">Open Settings</string>
+    <string name="action_view_all">View all</string>
+    <string name="recent_announcements">Recent announcements</string>
+    <string name="no_recent_title">Waiting for PhonePe payments</string>
+    <string name="no_recent_body">When an incoming payment notification arrives, only the amount and time appear here.</string>
+
+    <!-- Warnings & Transparency -->
+    <string name="access_onboarding_title">Android Notification Access Required</string>
+    <string name="access_onboarding_body">Android requires Notification Access so Kannu can detect incoming PhonePe payment alerts. Technically, Android lets notification listeners see posted notifications from apps. Kannu immediately ignores OTPs, WhatsApp, and every unrelated app in memory — nothing is read, stored, or sent anywhere.</string>
+    <string name="muted_volume_title">Device media volume is muted</string>
+    <string name="muted_volume_body">Increase media volume on your phone so payment announcements can be heard clearly.</string>
+    <string name="hindi_missing_title">Hindi offline voice not installed</string>
+    <string name="hindi_missing_body">Your phone is missing an installed Hindi Text-to-Speech voice. Install Hindi voice data in system settings, or announcements will fall back to English.</string>
+    <string name="action_tts_settings">TTS Settings</string>
+    <string name="footer_disclaimer">Only announces payment notifications • Not a payment processor • 100% offline</string>
+
+    <!-- History -->
+    <string name="history_title">Payment History</string>
+    <string name="history_privacy_note">Only payment amount and timestamp are saved locally. No payer names or raw notification text.</string>
+    <string name="history_today_summary">Today</string>
+    <string name="history_total_records">Saved locally</string>
+    <string name="history_empty_title">No announcements recorded yet</string>
+    <string name="history_empty_body">Incoming PhonePe payments announced by this device will be logged here privately.</string>
+    <string name="action_clear_history">Clear History</string>
+    <string name="clear_history_dialog_title">Clear local payment history?</string>
+    <string name="clear_history_dialog_body">This permanently removes all saved payment amounts and timestamps from this device.</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_clear">Clear</string>
+    <string name="label_payment_received">Payment received</string>
+    <string name="label_today">Today</string>
+    <string name="label_yesterday">Yesterday</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="section_voice">Voice &amp; Language</string>
+    <string name="section_filters">Notification Filters</string>
+    <string name="section_device">Background &amp; Vivo Setup</string>
+    <string name="section_privacy">Privacy &amp; Transparency</string>
+    <string name="section_data">Local Data</string>
+
+    <string name="setting_language">Announcement language</string>
+    <string name="lang_hindi">हिंदी (Hindi)</string>
+    <string name="lang_english">English</string>
+    <string name="setting_voice_enabled">Voice announcement</string>
+    <string name="setting_voice_enabled_desc">Speak received amounts aloud</string>
+    <string name="setting_chime">Play subtle chime</string>
+    <string name="setting_chime_desc">Short alert tone before speech</string>
+    <string name="setting_speed">Speech speed</string>
+    <string name="setting_volume">Announcement volume</string>
+    <string name="setting_test_announcement">Test announcement</string>
+    <string name="test_announcement_desc">Play a sample payment alert right now</string>
+
+    <string name="setting_phonepe">PhonePe (Personal)</string>
+    <string name="setting_phonepe_desc">Package: com.phonepe.app</string>
+    <string name="setting_phonepe_business">PhonePe Business</string>
+    <string name="setting_phonepe_business_desc">Package: com.phonepe.app.business</string>
+    <string name="setting_incoming_keywords">Require incoming phrases</string>
+    <string name="setting_incoming_keywords_desc">Match \"Money received\", \"has sent you ₹\", etc.</string>
+    <string name="setting_ignore_wallet">Ignore wallet &amp; balance alerts</string>
+    <string name="setting_ignore_wallet_desc">Skip \"Wallet Credited\", balance updates, cashback</string>
+    <string name="setting_ignore_outgoing">Ignore outgoing payments</string>
+    <string name="setting_ignore_outgoing_desc">Skip \"Paid ₹\", \"Sent ₹\", debits, requests</string>
+    <string name="setting_duplicate_filter">Duplicate notification filter</string>
+    <string name="setting_duplicate_filter_desc">Avoid announcing the same payment twice</string>
+    <string name="setting_duplicate_window">Duplicate block window</string>
+    <string name="setting_min_amount">Minimum announce amount</string>
+    <string name="setting_custom_ignore">Custom ignored words</string>
+    <string name="setting_custom_ignore_hint">e.g. cashback, refund, reward</string>
+
+    <string name="vivo_guide_title">Vivo Battery &amp; Autostart Guide</string>
+    <string name="vivo_guide_subtitle">Keep background alerts working when screen is off</string>
+    <string name="action_open_app_info">Open App Info</string>
+    <string name="action_open_battery_settings">Battery Settings</string>
+
+    <string name="privacy_badge_no_internet">NO INTERNET permission requested</string>
+    <string name="privacy_badge_no_cloud">No Firebase, ads, analytics, or accounts</string>
+    <string name="privacy_badge_no_raw">Raw notification text is never saved</string>
+    <string name="privacy_badge_not_processor">Not a payment processor or verifier</string>
+    <string name="action_view_disclosure">Full Privacy Disclosure</string>
+    <string name="disclosure_title">Privacy &amp; Technical Disclosure</string>
+    <string name="action_close">Close</string>
+
+    <!-- Accessibility descriptions -->
+    <string name="cd_app_icon">Kannu Payment Soundbox icon</string>
+    <string name="cd_clear_history">Clear local payment history</string>
+    <string name="cd_toggle_service">Toggle payment voice announcements</string>
+    <string name="cd_test_sound">Play test payment announcement</string>
+</resources>
