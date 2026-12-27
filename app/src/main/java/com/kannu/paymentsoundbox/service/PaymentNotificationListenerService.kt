@@ -5,6 +5,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.kannu.paymentsoundbox.KannuSoundboxApp
 import com.kannu.paymentsoundbox.domain.model.NotificationParseResult
+import com.kannu.paymentsoundbox.domain.model.SoundboxSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 
 /**
  * System-managed NotificationListenerService for PhonePe incoming payment alerts.
@@ -30,6 +32,7 @@ class PaymentNotificationListenerService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        instanceRef = WeakReference(this)
         _isConnected.value = true
         (application as? KannuSoundboxApp)?.container?.ttsManager?.ensureInitialized()
     }
@@ -99,19 +102,78 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                 container.ttsManager.announcePayment(
                     amountPaise = parsed.amountPaise,
                     settings = settings,
+                    payerName = parsed.payerName,
                 )
             }
         }
     }
 
+    /**
+     * Scans currently active status bar notifications for the newest valid payment
+     * and announces it immediately (without saving a duplicate record to history).
+     */
+    fun scanAndReannounceActive(settings: SoundboxSettings): Boolean {
+        val app = application as? KannuSoundboxApp ?: return false
+        val container = app.container
+
+        val activeList = try {
+            activeNotifications
+        } catch (_: Exception) {
+            null
+        } ?: return false
+
+        val sorted = activeList.sortedByDescending { it.postTime }
+        for (sbn in sorted) {
+            val pkg = sbn.packageName ?: continue
+            if (!container.parser.isPackageAllowed(pkg, settings)) continue
+
+            val notification = sbn.notification ?: continue
+            if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) continue
+
+            val extras = notification.extras ?: continue
+            val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+            val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+            val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+
+            val parseResult = container.parser.parse(
+                packageName = pkg,
+                title = title,
+                text = text,
+                bigText = bigText,
+                settings = settings,
+            )
+
+            if (parseResult is NotificationParseResult.Accepted) {
+                val parsed = parseResult.payment
+                val announceSettings = settings.copy(voiceEnabled = true)
+                container.ttsManager.announcePayment(
+                    amountPaise = parsed.amountPaise,
+                    settings = announceSettings,
+                    payerName = parsed.payerName,
+                )
+                return true
+            }
+        }
+        return false
+    }
+
     override fun onDestroy() {
         _isConnected.value = false
+        if (instanceRef?.get() === this) {
+            instanceRef = null
+        }
         serviceScope.cancel()
         super.onDestroy()
     }
 
     companion object {
+        private var instanceRef: WeakReference<PaymentNotificationListenerService>? = null
+
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+
+        fun reannounceLatestActiveNotification(settings: SoundboxSettings): Boolean {
+            return instanceRef?.get()?.scanAndReannounceActive(settings) ?: false
+        }
     }
 }
