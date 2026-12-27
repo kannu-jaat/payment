@@ -22,8 +22,8 @@ import java.lang.ref.WeakReference
  * PRIVACY GUARANTEE:
  * - Immediately returns for every non-allowed package without inspecting notification extras.
  * - Never processes or stores OTPs, WhatsApp messages, or unrelated notifications.
- * - Never saves raw notification text, payer names, or UPI details.
- * - Persists ONLY (amountPaise, timestamp) into local Room storage.
+ * - Never saves raw notification text or UPI details.
+ * - Persists ONLY (amountPaise, timestamp, optional payerName) into local Room storage.
  * - Does NOT require a foreground service or INTERNET permission.
  */
 class PaymentNotificationListenerService : NotificationListenerService() {
@@ -92,10 +92,11 @@ class PaymentNotificationListenerService : NotificationListenerService() {
             )
             if (isDuplicate) return@launch
 
-            // Store ONLY amount (in integer paise) and timestamp.
+            // Store amount (in integer paise), timestamp, and optional payer name locally.
             container.paymentRepository.recordPayment(
                 amountPaise = parsed.amountPaise,
                 timestamp = eventTimestamp,
+                payerName = parsed.payerName,
             )
 
             if (settings.voiceEnabled) {
