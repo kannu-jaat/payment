@@ -58,6 +58,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kannu.paymentsoundbox.R
+import com.kannu.paymentsoundbox.domain.formatter.AmountFormatter
 import com.kannu.paymentsoundbox.domain.model.SoundboxLanguage
 import com.kannu.paymentsoundbox.domain.model.TtsVoiceStatus
 import com.kannu.paymentsoundbox.ui.SoundboxUiState
@@ -85,6 +86,9 @@ fun SettingsScreen(
     onLanguageChange: (SoundboxLanguage) -> Unit,
     onVoiceEnabledChange: (Boolean) -> Unit,
     onPlayChimeChange: (Boolean) -> Unit,
+    onAnnouncePayerNameChange: (Boolean) -> Unit,
+    onCustomMessageEnabledChange: (Boolean) -> Unit,
+    onCustomMessageTextChange: (String) -> Unit,
     onSpeechSpeedChange: (Float) -> Unit,
     onVolumeChange: (Float) -> Unit,
     onTestAnnouncement: (Long) -> Unit,
@@ -109,6 +113,9 @@ fun SettingsScreen(
     var vivoExpanded by remember { mutableStateOf(true) }
     var customKeywordsDraft by remember(state.settings.customIgnoredKeywords) {
         mutableStateOf(state.settings.customIgnoredKeywords)
+    }
+    var customMessageDraft by remember(state.settings.customMessageText) {
+        mutableStateOf(state.settings.customMessageText)
     }
 
     if (showClearDialog) {
@@ -229,6 +236,54 @@ fun SettingsScreen(
 
                     SettingsDivider()
 
+                    ToggleSettingRow(
+                        title = "Announce Payer Name",
+                        subtitle = "Speak sender's name if available in the notification (never stored).",
+                        checked = state.settings.announcePayerName,
+                        onCheckedChange = onAnnouncePayerNameChange,
+                        testTag = "announce_payer_name_switch",
+                    )
+
+                    SettingsDivider()
+
+                    ToggleSettingRow(
+                        title = "Custom End Message",
+                        subtitle = "Speak a custom message at the end of every announcement.",
+                        checked = state.settings.customMessageEnabled,
+                        onCheckedChange = onCustomMessageEnabledChange,
+                        testTag = "custom_message_switch",
+                    )
+
+                    AnimatedVisibility(visible = state.settings.customMessageEnabled) {
+                        Column(
+                            modifier = Modifier.padding(top = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = customMessageDraft,
+                                onValueChange = { updated ->
+                                    customMessageDraft = updated
+                                    onCustomMessageTextChange(updated)
+                                },
+                                placeholder = {
+                                    Text("e.g. धन्यवाद / Thank you for visiting")
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("custom_message_input"),
+                            )
+                            Text(
+                                text = "Spoken right after the received amount.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextTertiary,
+                            )
+                        }
+                    }
+
+                    SettingsDivider()
+
                     SliderSettingRow(
                         title = stringResource(R.string.setting_speed),
                         valueLabel = "${((state.settings.speechSpeed * 100).roundToInt() / 100f)}x",
@@ -257,12 +312,24 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
+                        val samplePayer = if (state.settings.announcePayerName) {
+                            if (state.settings.language == SoundboxLanguage.HINDI) "राहुल" else "Rahul"
+                        } else {
+                            null
+                        }
+                        val sampleCustom = if (state.settings.customMessageEnabled) {
+                            state.settings.customMessageText
+                        } else {
+                            null
+                        }
+                        val samplePreview = AmountFormatter.formatSpokenAnnouncement(
+                            amountPaise = 5000L,
+                            language = state.settings.language,
+                            payerName = samplePayer,
+                            customMessage = sampleCustom,
+                        )
                         Text(
-                            text = if (state.settings.language == SoundboxLanguage.HINDI) {
-                                "Sample: \"50 रुपये प्राप्त हुए\""
-                            } else {
-                                "Sample: \"50 rupees received\""
-                            },
+                            text = "Sample: \"$samplePreview\"",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
