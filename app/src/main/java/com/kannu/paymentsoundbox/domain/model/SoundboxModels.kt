@@ -41,6 +41,7 @@ data class PaymentRecord(
     val id: Long,
     val amountPaise: Long,
     val timestamp: Long,
+    val payerName: String? = null,
 )
 
 data class DashboardStats(
