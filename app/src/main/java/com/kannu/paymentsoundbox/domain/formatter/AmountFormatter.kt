@@ -39,28 +39,45 @@ object AmountFormatter {
         return "$groupedRemaining,$lastThree"
     }
 
-    fun formatSpokenAnnouncement(amountPaise: Long, language: SoundboxLanguage): String {
+    fun formatSpokenAnnouncement(
+        amountPaise: Long,
+        language: SoundboxLanguage,
+        payerName: String? = null,
+        customMessage: String? = null,
+    ): String {
         val safePaise = amountPaise.coerceAtLeast(0L)
         val rupees = safePaise / 100L
         val paise = safePaise % 100L
 
-        return when (language) {
+        val cleanPayer = payerName?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanCustom = customMessage?.trim()?.takeIf { it.isNotEmpty() }
+
+        val coreMessage = when (language) {
             SoundboxLanguage.HINDI -> {
-                if (paise == 0L) {
+                val base = if (paise == 0L) {
                     "$rupees रुपये प्राप्त हुए"
                 } else {
                     "$rupees रुपये $paise पैसे प्राप्त हुए"
                 }
+                if (cleanPayer != null) "$cleanPayer से $base" else base
             }
             SoundboxLanguage.ENGLISH -> {
                 val rupeeWord = if (rupees == 1L) "rupee" else "rupees"
-                if (paise == 0L) {
+                val base = if (paise == 0L) {
                     "$rupees $rupeeWord received"
                 } else {
                     val paiseWord = if (paise == 1L) "paisa" else "paise"
                     "$rupees $rupeeWord and $paise $paiseWord received"
                 }
+                if (cleanPayer != null) "$base from $cleanPayer" else base
             }
+        }
+
+        return if (cleanCustom != null) {
+            val separator = if (language == SoundboxLanguage.HINDI) "। " else ". "
+            "$coreMessage$separator$cleanCustom"
+        } else {
+            coreMessage
         }
     }
 
