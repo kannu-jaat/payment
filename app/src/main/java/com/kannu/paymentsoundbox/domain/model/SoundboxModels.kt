@@ -23,6 +23,9 @@ data class SoundboxSettings(
     val speechSpeed: Float = 0.95f,
     val volume: Float = 1.0f,
     val playChimeBeforeSpeech: Boolean = true,
+    val announcePayerName: Boolean = false,
+    val customMessageEnabled: Boolean = false,
+    val customMessageText: String = "",
     val duplicateFilterEnabled: Boolean = true,
     val duplicateWindowSeconds: Int = 15,
     val detectPhonePeConsumer: Boolean = true,
@@ -63,6 +66,7 @@ sealed interface TtsVoiceStatus {
 data class ParsedPayment(
     val amountPaise: Long,
     val sourcePackage: String,
+    val payerName: String? = null,
 )
 
 sealed interface NotificationParseResult {
