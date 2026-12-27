@@ -194,6 +194,7 @@ fun MainScreen(
                                     ).show()
                                 }
                             },
+                            onReplayPayment = viewModel::replayPayment,
                             onReannounceActiveNotification = {
                                 val found = viewModel.reannounceActiveNotification()
                                 if (!found) {
@@ -217,6 +218,7 @@ fun MainScreen(
 
                         SoundboxTab.HISTORY -> HistoryScreen(
                             state = state,
+                            onReplayPayment = viewModel::replayPayment,
                             onClearHistory = viewModel::clearHistory,
                         )
 
