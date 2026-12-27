@@ -11,8 +11,8 @@ import java.util.Locale
 /**
  * Pure, in-memory PhonePe notification parser.
  *
- * PRIVACY: Never retains payer names, UPI IDs, reference numbers, or raw notification text.
- * Returns only the extracted payment amount in paise and the allowed source package name.
+ * Extracts payment amount in paise, allowed source package, and optional payer name
+ * (used only for live voice announcement if enabled in settings; never stored in database).
  */
 class PaymentNotificationParser {
 
@@ -112,6 +112,35 @@ class PaymentNotificationParser {
             pattern = """([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(?:/-|inr|rupees?|रुपये|रुपए)""",
             options = setOf(RegexOption.IGNORE_CASE),
         )
+
+        // Matches: "received ₹500 from Rahul Kumar" / "from Rahul Kumar via UPI"
+        private val PAYER_FROM_REGEX = Regex(
+            pattern = """\bfrom\s+([A-Za-z\u0900-\u097F][A-Za-z0-9 .'\u0900-\u097F]{1,35}?)(?:\s+(?:via|on|using|to|for|at|in|into|upi|bank|account|phonepe)\b|[.,!|\n]|$)""",
+            options = setOf(RegexOption.IGNORE_CASE),
+        )
+
+        // Matches: "Rahul Kumar has sent you ₹500" / "Rahul paid you ₹500"
+        private val PAYER_SENT_YOU_REGEX = Regex(
+            pattern = """^([A-Za-z\u0900-\u097F][A-Za-z0-9 .'\u0900-\u097F]{1,35}?)\s+(?:has\s+sent\s+you|sent\s+you|paid\s+you|ने\s+आपको|ने\s+भेजे)""",
+            options = setOf(RegexOption.IGNORE_CASE),
+        )
+
+        private val GENERIC_NON_PAYER_WORDS = setOf(
+            "money received",
+            "payment received",
+            "phonepe",
+            "phonepe business",
+            "upi",
+            "bank",
+            "account",
+            "your bank",
+            "your account",
+            "someone",
+            "customer",
+            "you",
+            "money",
+            "payment",
+        )
     }
 
     fun isPackageAllowed(packageName: String, settings: SoundboxSettings): Boolean {
@@ -190,12 +219,53 @@ class PaymentNotificationParser {
             return NotificationParseResult.Ignored(IgnoreReason.BELOW_MINIMUM_AMOUNT)
         }
 
+        // 6. Extract optional payer name (only used in memory for live speech if enabled)
+        val payerName = extractPayerName(title, text, bigText)
+
         return NotificationParseResult.Accepted(
             ParsedPayment(
                 amountPaise = amountPaise,
                 sourcePackage = packageName,
+                payerName = payerName,
             ),
         )
+    }
+
+    private fun extractPayerName(title: String?, text: String?, bigText: String?): String? {
+        val candidates = listOfNotNull(bigText, text, title)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+        for (candidate in candidates) {
+            PAYER_FROM_REGEX.find(candidate)?.groupValues?.getOrNull(1)?.let { raw ->
+                cleanPayerName(raw)?.let { return it }
+            }
+            PAYER_SENT_YOU_REGEX.find(candidate)?.groupValues?.getOrNull(1)?.let { raw ->
+                cleanPayerName(raw)?.let { return it }
+            }
+        }
+
+        // Fallback: if title is just a person's name (no digits, no currency, not generic)
+        val cleanTitle = title?.trim()
+        if (!cleanTitle.isNullOrEmpty() &&
+            !cleanTitle.any { it.isDigit() } &&
+            !cleanTitle.contains("₹")
+        ) {
+            cleanPayerName(cleanTitle)?.let { return it }
+        }
+
+        return null
+    }
+
+    private fun cleanPayerName(raw: String): String? {
+        val cleaned = raw
+            .replace(Regex("""\s+"""), " ")
+            .trim(' ', '.', ',', '-', ':', '!', '"', '\'')
+        if (cleaned.length < 2) return null
+        val lower = cleaned.lowercase(Locale.ROOT)
+        if (lower in GENERIC_NON_PAYER_WORDS) return null
+        if (lower.startsWith("rs") || lower.startsWith("inr") || lower.contains("received")) return null
+        return cleaned
     }
 
     private fun isOutgoingPayment(normalized: String): Boolean {
