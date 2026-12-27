@@ -165,6 +165,24 @@ class SoundboxViewModel(
         }
     }
 
+    fun setAnnouncePayerName(enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepository.setAnnouncePayerName(enabled)
+        }
+    }
+
+    fun setCustomMessageEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepository.setCustomMessageEnabled(enabled)
+        }
+    }
+
+    fun setCustomMessageText(message: String) {
+        viewModelScope.launch {
+            container.preferencesRepository.setCustomMessageText(message)
+        }
+    }
+
     fun setDuplicateFilterEnabled(enabled: Boolean) {
         viewModelScope.launch {
             container.preferencesRepository.setDuplicateFilterEnabled(enabled)
@@ -223,7 +241,29 @@ class SoundboxViewModel(
     fun playTestAnnouncement(amountRupees: Long = 50L) {
         isMediaMuted.value = container.ttsManager.isMediaVolumeMuted()
         val testSettings = uiState.value.settings.copy(voiceEnabled = true)
-        container.ttsManager.announcePayment(amountRupees * 100L, testSettings)
+        val samplePayer = if (testSettings.language == SoundboxLanguage.HINDI) "राहुल" else "Rahul"
+        container.ttsManager.announcePayment(
+            amountPaise = amountRupees * 100L,
+            settings = testSettings,
+            payerName = samplePayer,
+        )
+    }
+
+    fun replayLastPayment(): Boolean {
+        val last = uiState.value.stats.lastPayment ?: return false
+        isMediaMuted.value = container.ttsManager.isMediaVolumeMuted()
+        val replaySettings = uiState.value.settings.copy(voiceEnabled = true)
+        container.ttsManager.announcePayment(
+            amountPaise = last.amountPaise,
+            settings = replaySettings,
+        )
+        return true
+    }
+
+    fun reannounceActiveNotification(): Boolean {
+        isMediaMuted.value = container.ttsManager.isMediaVolumeMuted()
+        val currentSettings = uiState.value.settings
+        return PaymentNotificationListenerService.reannounceLatestActiveNotification(currentSettings)
     }
 
     fun clearHistory() {
