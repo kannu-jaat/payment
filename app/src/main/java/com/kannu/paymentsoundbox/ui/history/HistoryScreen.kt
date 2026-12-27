@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +42,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kannu.paymentsoundbox.R
 import com.kannu.paymentsoundbox.domain.formatter.AmountFormatter
@@ -60,6 +62,7 @@ import com.kannu.paymentsoundbox.ui.theme.TextTertiary
 @Composable
 fun HistoryScreen(
     state: SoundboxUiState,
+    onReplayPayment: (PaymentRecord) -> Unit,
     onClearHistory: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -185,7 +188,10 @@ fun HistoryScreen(
                         items = itemsForDay,
                         key = { it.id },
                     ) { payment ->
-                        PaymentHistoryRowCard(payment = payment)
+                        PaymentHistoryRowCard(
+                            payment = payment,
+                            onReplay = { onReplayPayment(payment) },
+                        )
                     }
                 }
             }
@@ -261,7 +267,13 @@ private fun HistorySummaryCard(
 }
 
 @Composable
-private fun PaymentHistoryRowCard(payment: PaymentRecord) {
+private fun PaymentHistoryRowCard(
+    payment: PaymentRecord,
+    onReplay: () -> Unit,
+) {
+    val displayTitle = payment.payerName?.takeIf { it.isNotBlank() }
+        ?: stringResource(R.string.label_payment_received)
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
@@ -271,7 +283,7 @@ private fun PaymentHistoryRowCard(payment: PaymentRecord) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -291,9 +303,11 @@ private fun PaymentHistoryRowCard(payment: PaymentRecord) {
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = stringResource(R.string.label_payment_received),
+                    text = displayTitle,
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = AmountFormatter.formatTime(payment.timestamp),
@@ -307,6 +321,19 @@ private fun PaymentHistoryRowCard(payment: PaymentRecord) {
                 fontWeight = FontWeight.Bold,
                 color = EmeraldPrimaryDeep,
             )
+            IconButton(
+                onClick = onReplay,
+                modifier = Modifier
+                    .size(36.dp)
+                    .testTag("replay_history_${payment.id}"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Replay,
+                    contentDescription = "Replay announcement",
+                    tint = EmeraldPrimary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }
