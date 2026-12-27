@@ -1,5 +1,6 @@
 package com.kannu.paymentsoundbox.ui
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -183,6 +184,26 @@ fun MainScreen(
                             state = state,
                             onToggleService = viewModel::toggleServiceActive,
                             onTestAnnouncement = { viewModel.playTestAnnouncement(50L) },
+                            onReplayLastPayment = {
+                                val replayed = viewModel.replayLastPayment()
+                                if (!replayed) {
+                                    Toast.makeText(
+                                        context,
+                                        "No previous payment to replay",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                            onReannounceActiveNotification = {
+                                val found = viewModel.reannounceActiveNotification()
+                                if (!found) {
+                                    Toast.makeText(
+                                        context,
+                                        "No active payment notification found",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
                             onOpenNotificationAccess = {
                                 NotificationAccessHelper.openNotificationAccessSettings(context)
                             },
@@ -204,6 +225,9 @@ fun MainScreen(
                             onLanguageChange = viewModel::setLanguage,
                             onVoiceEnabledChange = viewModel::setVoiceEnabled,
                             onPlayChimeChange = viewModel::setPlayChime,
+                            onAnnouncePayerNameChange = viewModel::setAnnouncePayerName,
+                            onCustomMessageEnabledChange = viewModel::setCustomMessageEnabled,
+                            onCustomMessageTextChange = viewModel::setCustomMessageText,
                             onSpeechSpeedChange = viewModel::setSpeechSpeed,
                             onVolumeChange = viewModel::setVolume,
                             onTestAnnouncement = viewModel::playTestAnnouncement,
