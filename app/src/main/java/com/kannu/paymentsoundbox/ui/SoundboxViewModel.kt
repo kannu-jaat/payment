@@ -249,14 +249,19 @@ class SoundboxViewModel(
         )
     }
 
-    fun replayLastPayment(): Boolean {
-        val last = uiState.value.stats.lastPayment ?: return false
+    fun replayPayment(payment: PaymentRecord) {
         isMediaMuted.value = container.ttsManager.isMediaVolumeMuted()
         val replaySettings = uiState.value.settings.copy(voiceEnabled = true)
         container.ttsManager.announcePayment(
-            amountPaise = last.amountPaise,
+            amountPaise = payment.amountPaise,
             settings = replaySettings,
+            payerName = payment.payerName,
         )
+    }
+
+    fun replayLastPayment(): Boolean {
+        val last = uiState.value.stats.lastPayment ?: return false
+        replayPayment(last)
         return true
     }
 
