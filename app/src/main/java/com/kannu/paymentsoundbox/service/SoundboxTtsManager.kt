@@ -33,6 +33,7 @@ class SoundboxTtsManager(
     private data class QueuedUtterance(
         val amountPaise: Long,
         val settings: SoundboxSettings,
+        val payerName: String? = null,
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -127,14 +128,18 @@ class SoundboxTtsManager(
         }
     }
 
-    fun announcePayment(amountPaise: Long, settings: SoundboxSettings) {
+    fun announcePayment(
+        amountPaise: Long,
+        settings: SoundboxSettings,
+        payerName: String? = null,
+    ) {
         if (!settings.voiceEnabled) return
         preferredLanguage = settings.language
 
         if (!isInitialized || tts == null) {
             synchronized(pendingQueue) {
                 if (pendingQueue.size < 10) {
-                    pendingQueue.addLast(QueuedUtterance(amountPaise, settings))
+                    pendingQueue.addLast(QueuedUtterance(amountPaise, settings, payerName))
                 }
             }
             ensureInitialized(settings.language)
@@ -142,7 +147,7 @@ class SoundboxTtsManager(
         }
 
         mainHandler.post {
-            speakInternal(amountPaise, settings)
+            speakInternal(amountPaise, settings, payerName)
         }
     }
 
@@ -175,11 +180,15 @@ class SoundboxTtsManager(
             }
         }
         items.forEach { item ->
-            mainHandler.post { speakInternal(item.amountPaise, item.settings) }
+            mainHandler.post { speakInternal(item.amountPaise, item.settings, item.payerName) }
         }
     }
 
-    private fun speakInternal(amountPaise: Long, settings: SoundboxSettings) {
+    private fun speakInternal(
+        amountPaise: Long,
+        settings: SoundboxSettings,
+        payerName: String? = null,
+    ) {
         val engine = tts ?: return
 
         val desiredSelection = selectBestVoice(engine, settings.language)
@@ -216,7 +225,15 @@ class SoundboxTtsManager(
         engine.setSpeechRate(settings.speechSpeed.coerceIn(0.5f, 1.6f))
         engine.setPitch(1.0f)
 
-        val spokenText = AmountFormatter.formatSpokenAnnouncement(amountPaise, effectiveLanguage)
+        val effectivePayer = if (settings.announcePayerName) payerName else null
+        val effectiveCustomMessage = if (settings.customMessageEnabled) settings.customMessageText else null
+
+        val spokenText = AmountFormatter.formatSpokenAnnouncement(
+            amountPaise = amountPaise,
+            language = effectiveLanguage,
+            payerName = effectivePayer,
+            customMessage = effectiveCustomMessage,
+        )
         val volumeParam = settings.volume.coerceIn(0.1f, 1.0f)
 
         val speakBlock: () -> Unit = {
