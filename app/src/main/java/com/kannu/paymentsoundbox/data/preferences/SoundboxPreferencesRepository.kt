@@ -32,6 +32,9 @@ class SoundboxPreferencesRepository(
         val SPEECH_SPEED = floatPreferencesKey("speech_speed")
         val VOLUME = floatPreferencesKey("volume")
         val PLAY_CHIME = booleanPreferencesKey("play_chime")
+        val ANNOUNCE_PAYER_NAME = booleanPreferencesKey("announce_payer_name")
+        val CUSTOM_MESSAGE_ENABLED = booleanPreferencesKey("custom_message_enabled")
+        val CUSTOM_MESSAGE_TEXT = stringPreferencesKey("custom_message_text")
         val DUPLICATE_FILTER_ENABLED = booleanPreferencesKey("duplicate_filter_enabled")
         val DUPLICATE_WINDOW_SECONDS = intPreferencesKey("duplicate_window_seconds")
         val DETECT_PHONEPE_CONSUMER = booleanPreferencesKey("detect_phonepe_consumer")
@@ -81,6 +84,18 @@ class SoundboxPreferencesRepository(
         context.soundboxDataStore.edit { it[Keys.PLAY_CHIME] = enabled }
     }
 
+    suspend fun setAnnouncePayerName(enabled: Boolean) {
+        context.soundboxDataStore.edit { it[Keys.ANNOUNCE_PAYER_NAME] = enabled }
+    }
+
+    suspend fun setCustomMessageEnabled(enabled: Boolean) {
+        context.soundboxDataStore.edit { it[Keys.CUSTOM_MESSAGE_ENABLED] = enabled }
+    }
+
+    suspend fun setCustomMessageText(message: String) {
+        context.soundboxDataStore.edit { it[Keys.CUSTOM_MESSAGE_TEXT] = message.take(150) }
+    }
+
     suspend fun setDuplicateFilterEnabled(enabled: Boolean) {
         context.soundboxDataStore.edit { it[Keys.DUPLICATE_FILTER_ENABLED] = enabled }
     }
@@ -125,6 +140,9 @@ class SoundboxPreferencesRepository(
             speechSpeed = prefs[Keys.SPEECH_SPEED] ?: 0.95f,
             volume = prefs[Keys.VOLUME] ?: 1.0f,
             playChimeBeforeSpeech = prefs[Keys.PLAY_CHIME] ?: true,
+            announcePayerName = prefs[Keys.ANNOUNCE_PAYER_NAME] ?: false,
+            customMessageEnabled = prefs[Keys.CUSTOM_MESSAGE_ENABLED] ?: false,
+            customMessageText = prefs[Keys.CUSTOM_MESSAGE_TEXT] ?: "",
             duplicateFilterEnabled = prefs[Keys.DUPLICATE_FILTER_ENABLED] ?: true,
             duplicateWindowSeconds = prefs[Keys.DUPLICATE_WINDOW_SECONDS] ?: 15,
             detectPhonePeConsumer = prefs[Keys.DETECT_PHONEPE_CONSUMER] ?: true,
