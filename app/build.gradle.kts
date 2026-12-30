@@ -12,18 +12,24 @@ android {
     applicationId = "com.kannu.paymentsoundbox"
     minSdk = 23
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0.0"
+    versionCode = 2
+    versionName = "1.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/release.p12"
       storeFile = file(keystorePath)
+      if (
+        keystorePath.endsWith(".p12", ignoreCase = true) ||
+          keystorePath.endsWith(".pfx", ignoreCase = true)
+      ) {
+        storeType = "PKCS12"
+      }
       storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
+      keyAlias = System.getenv("KEY_ALIAS") ?: "upload"
       keyPassword = System.getenv("KEY_PASSWORD")
     }
   }
