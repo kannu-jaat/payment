@@ -68,6 +68,8 @@ jobs:
           fi
 
           echo "Decoded keystore size: $(wc -c < "${RUNNER_TEMP}/release.p12") bytes"
+          echo "Decoded keystore SHA256: $(sha256sum "${RUNNER_TEMP}/release.p12" | awk '{print $1}')"
+          echo "Detected file type: $(file -b "${RUNNER_TEMP}/release.p12" 2>/dev/null || echo unknown)"
 
           if ! output=$(keytool -list \
             -storetype PKCS12 \
@@ -76,11 +78,15 @@ jobs:
             -alias "$KEY_ALIAS" 2>&1); then
             printf '%s\n' "$output"
             echo "::error::Keystore verification failed (see message above)."
-            echo "Checking available aliases (if password is valid):"
+            echo "--- Checking without alias ---"
             keytool -list \
               -storetype PKCS12 \
               -keystore "${RUNNER_TEMP}/release.p12" \
               -storepass "$STORE_PASSWORD" 2>&1 || true
+            echo "--- Checking with OpenSSL ---"
+            openssl pkcs12 -in "${RUNNER_TEMP}/release.p12" -passin env:STORE_PASSWORD -info -noout -nokeys 2>&1 \
+              || openssl pkcs12 -legacy -in "${RUNNER_TEMP}/release.p12" -passin env:STORE_PASSWORD -info -noout -nokeys 2>&1 \
+              || true
             exit 1
           fi
 
