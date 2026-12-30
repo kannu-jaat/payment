@@ -39,32 +39,49 @@ jobs:
             chmod +x ./gradlew
           fi
 
-      - name: Decode and verify release keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          missing=0
-          for var in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
-            if [ -z "${!var}" ]; then
-              echo "::error::Missing GitHub Secret: $var"
-              missing=1
-            fi
-          done
-          if [ "$missing" -ne 0 ]; then
-            exit 1
-          fi
+     - name: Decode and verify release keystore
+     env:
+       KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+       STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+       KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+     run: |
+       missing=0
+       for var in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+         if [ -z "${!var}" ]; then
+           echo "::error::Missing GitHub Secret: $var"
+           missing=1
+         fi
+       done
+       if [ "$missing" -ne 0 ]; then
+         exit 1
+       fi
 
-          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "${RUNNER_TEMP}/release.p12"
-          test -s "${RUNNER_TEMP}/release.p12"
+       if ! printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "${RUNNER_TEMP}/release.p12"; then
+         echo "::error::KEYSTORE_BASE64 decode failed. Re-copy Base64 from release.p12."
+         exit 1
+       fi
+       if [ ! -s "${RUNNER_TEMP}/release.p12" ]; then
+         echo "::error::Decoded release.p12 is empty."
+         exit 1
+       fi
 
-          keytool -list \
-            -storetype PKCS12 \
-            -keystore "${RUNNER_TEMP}/release.p12" \
-            -storepass "$STORE_PASSWORD" \
-            -alias "$KEY_ALIAS" > /dev/null
+       echo "Decoded keystore size: $(wc -c < "${RUNNER_TEMP}/release.p12") bytes"
+
+       if ! output=$(keytool -list \
+         -storetype PKCS12 \
+         -keystore "${RUNNER_TEMP}/release.p12" \
+         -storepass "$STORE_PASSWORD" \
+         -alias "$KEY_ALIAS" 2>&1); then
+         echo "$output"
+         echo "::error::Keystore verification failed (see message above)."
+         echo "Checking available aliases (if password is valid):"
+         keytool -list \
+           -storetype PKCS12 \
+           -keystore "${RUNNER_TEMP}/release.p12" \
+           -storepass "$STORE_PASSWORD" 2>&1 || true
+         exit 1
+       fi
 
       - name: Build Signed Release APK
         env:
