@@ -12,6 +12,9 @@ interface PaymentDao {
     @Query("SELECT * FROM payment_records ORDER BY timestamp DESC, id DESC")
     fun observeAll(): Flow<List<PaymentEntity>>
 
+    @Query("SELECT * FROM payment_records ORDER BY timestamp DESC, id DESC")
+    suspend fun getAllSnapshot(): List<PaymentEntity>
+
     @Query("SELECT COALESCE(SUM(amountPaise), 0) FROM payment_records WHERE timestamp >= :startOfDayMillis")
     fun observeTodayTotalPaise(startOfDayMillis: Long): Flow<Long>
 
@@ -23,6 +26,12 @@ interface PaymentDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: PaymentEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(entities: List<PaymentEntity>): List<Long>
+
+    @Query("DELETE FROM payment_records WHERE id = :id")
+    suspend fun deleteById(id: Long): Int
 
     @Query("DELETE FROM payment_records")
     suspend fun clearAll()
