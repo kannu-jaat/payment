@@ -1,11 +1,13 @@
 package com.kannu.paymentsoundbox.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.kannu.paymentsoundbox.AppContainer
+import com.kannu.paymentsoundbox.data.repository.BackupImportResult
 import com.kannu.paymentsoundbox.domain.formatter.AmountFormatter
 import com.kannu.paymentsoundbox.domain.model.DashboardStats
 import com.kannu.paymentsoundbox.domain.model.ListenerConnectionState
@@ -15,14 +17,19 @@ import com.kannu.paymentsoundbox.domain.model.SoundboxSettings
 import com.kannu.paymentsoundbox.domain.model.TtsVoiceStatus
 import com.kannu.paymentsoundbox.service.NotificationAccessHelper
 import com.kannu.paymentsoundbox.service.PaymentNotificationListenerService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 data class SoundboxUiState(
     val settings: SoundboxSettings = SoundboxSettings(),
@@ -46,6 +53,9 @@ class SoundboxViewModel(
     private val isAccessGranted = MutableStateFlow(NotificationAccessHelper.isNotificationAccessGranted(appContext))
     private val isMediaMuted = MutableStateFlow(container.ttsManager.isMediaVolumeMuted())
     private val isPhonePeInstalled = MutableStateFlow(NotificationAccessHelper.isPhonePeInstalled(appContext))
+
+    private val _isBackupInProgress = MutableStateFlow(false)
+    val isBackupInProgress: StateFlow<Boolean> = _isBackupInProgress.asStateFlow()
 
     private val todayTotalFlow = todayStartMillis.flatMapLatest { start ->
         container.paymentRepository.observeTodayTotalPaise(start)
@@ -271,10 +281,125 @@ class SoundboxViewModel(
         return PaymentNotificationListenerService.reannounceLatestActiveNotification(currentSettings)
     }
 
+    fun addManualPayment(
+        amountPaise: Long,
+        payerName: String?,
+        announceNow: Boolean,
+    ) {
+        if (amountPaise <= 0L) return
+        val cleanPayer = payerName?.trim()?.takeIf { it.isNotEmpty() }
+        todayStartMillis.value = AmountFormatter.startOfDayMillis()
+
+        viewModelScope.launch {
+            container.paymentRepository.recordPayment(
+                amountPaise = amountPaise,
+                timestamp = System.currentTimeMillis(),
+                payerName = cleanPayer,
+            )
+            if (announceNow) {
+                isMediaMuted.value = container.ttsManager.isMediaVolumeMuted()
+                val speakSettings = uiState.value.settings.copy(voiceEnabled = true)
+                container.ttsManager.announcePayment(
+                    amountPaise = amountPaise,
+                    settings = speakSettings,
+                    payerName = cleanPayer,
+                )
+            }
+        }
+    }
+
+    fun deletePayment(paymentId: Long) {
+        viewModelScope.launch {
+            container.paymentRepository.deletePayment(paymentId)
+        }
+    }
+
     fun clearHistory() {
         viewModelScope.launch {
             container.paymentRepository.clearHistory()
             container.duplicateFilter.clear()
+        }
+    }
+
+    fun exportBackupToUri(
+        uri: Uri,
+        onResult: (Result<Unit>) -> Unit,
+    ) {
+        if (_isBackupInProgress.value) return
+        _isBackupInProgress.value = true
+
+        viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    val json = container.paymentRepository.exportBackupJson()
+                    val outputStream = try {
+                        appContext.contentResolver.openOutputStream(uri, "wt")
+                    } catch (_: Exception) {
+                        null
+                    } ?: appContext.contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("Unable to open selected file for writing.")
+
+                    outputStream.use { stream ->
+                        stream.write(json.toByteArray(Charsets.UTF_8))
+                        stream.flush()
+                    }
+                }
+                Result.success(Unit)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Result.failure(e)
+            } finally {
+                _isBackupInProgress.value = false
+            }
+            onResult(result)
+        }
+    }
+
+    fun importBackupFromUri(
+        uri: Uri,
+        onResult: (Result<BackupImportResult>) -> Unit,
+    ) {
+        if (_isBackupInProgress.value) return
+        _isBackupInProgress.value = true
+
+        viewModelScope.launch {
+            val result = try {
+                val importSummary = withContext(Dispatchers.IO) {
+                    val rawJson = readBackupTextSafely(uri).removePrefix("\uFEFF")
+                    container.paymentRepository.importBackupJson(rawJson)
+                }
+                todayStartMillis.value = AmountFormatter.startOfDayMillis()
+                Result.success(importSummary)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Result.failure(e)
+            } finally {
+                _isBackupInProgress.value = false
+            }
+            onResult(result)
+        }
+    }
+
+    private fun readBackupTextSafely(uri: Uri): String {
+        val inputStream = appContext.contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("Unable to open selected backup file.")
+
+        return inputStream.use { stream ->
+            val buffer = ByteArrayOutputStream()
+            val chunk = ByteArray(8192)
+            var totalBytes = 0
+            while (true) {
+                val read = stream.read(chunk)
+                if (read == -1) break
+                totalBytes += read
+                if (totalBytes > MAX_BACKUP_BYTES) {
+                    throw IllegalArgumentException("Backup file is too large (max 10 MB).")
+                }
+                buffer.write(chunk, 0, read)
+            }
+            buffer.toString(Charsets.UTF_8.name())
         }
     }
 
@@ -294,5 +419,9 @@ class SoundboxViewModel(
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return SoundboxViewModel(application, container) as T
         }
+    }
+
+    companion object {
+        private const val MAX_BACKUP_BYTES = 10 * 1024 * 1024
     }
 }
