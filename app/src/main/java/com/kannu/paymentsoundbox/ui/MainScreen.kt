@@ -1,7 +1,10 @@
 package com.kannu.paymentsoundbox.ui
 
+import android.content.ActivityNotFoundException
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -52,6 +55,9 @@ import com.kannu.paymentsoundbox.ui.theme.EmeraldOnContainer
 import com.kannu.paymentsoundbox.ui.theme.EmeraldPrimary
 import com.kannu.paymentsoundbox.ui.theme.PureWhite
 import com.kannu.paymentsoundbox.ui.theme.TextSecondary
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 enum class SoundboxTab(
     val route: String,
@@ -88,9 +94,67 @@ fun MainScreen(
     viewModel: SoundboxViewModel,
 ) {
     val context = LocalContext.current
+    val appContext = context.applicationContext
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val isBackupInProgress by viewModel.isBackupInProgress.collectAsStateWithLifecycle()
     var currentTab by rememberSaveable { mutableStateOf(SoundboxTab.DASHBOARD) }
     var showDisclosureDialog by remember { mutableStateOf(false) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        viewModel.exportBackupToUri(uri) { result ->
+            result.onSuccess {
+                Toast.makeText(
+                    appContext,
+                    "Backup saved successfully",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }.onFailure { error ->
+                Toast.makeText(
+                    appContext,
+                    error.message ?: "Failed to save backup",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        viewModel.importBackupFromUri(uri) { result ->
+            result.onSuccess { summary ->
+                val message = when {
+                    summary.importedCount == 0 && summary.skippedDuplicates > 0 && summary.skippedInvalid == 0 ->
+                        "All ${summary.skippedDuplicates} entries already exist"
+                    summary.importedCount == 0 && summary.skippedInvalid > 0 ->
+                        "No valid entries found (${summary.skippedInvalid} skipped)"
+                    summary.importedCount == 0 ->
+                        "No entries found in backup"
+                    else -> buildString {
+                        append("Restored ${summary.importedCount} ")
+                        append(if (summary.importedCount == 1) "entry" else "entries")
+                        if (summary.skippedDuplicates > 0) {
+                            append(" • ${summary.skippedDuplicates} duplicates skipped")
+                        }
+                        if (summary.skippedInvalid > 0) {
+                            append(" • ${summary.skippedInvalid} invalid skipped")
+                        }
+                    }
+                }
+                Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
+            }.onFailure { error ->
+                Toast.makeText(
+                    appContext,
+                    error.message ?: "Failed to restore backup",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
 
     // Ensure hardware back button returns to Dashboard from secondary tabs.
     BackHandler(enabled = currentTab != SoundboxTab.DASHBOARD) {
@@ -188,7 +252,7 @@ fun MainScreen(
                                 val replayed = viewModel.replayLastPayment()
                                 if (!replayed) {
                                     Toast.makeText(
-                                        context,
+                                        appContext,
                                         "No previous payment to replay",
                                         Toast.LENGTH_SHORT,
                                     ).show()
@@ -199,7 +263,7 @@ fun MainScreen(
                                 val found = viewModel.reannounceActiveNotification()
                                 if (!found) {
                                     Toast.makeText(
-                                        context,
+                                        appContext,
                                         "No active payment notification found",
                                         Toast.LENGTH_SHORT,
                                     ).show()
@@ -219,6 +283,22 @@ fun MainScreen(
                         SoundboxTab.HISTORY -> HistoryScreen(
                             state = state,
                             onReplayPayment = viewModel::replayPayment,
+                            onAddManualPayment = { amountPaise, payerName, announceNow ->
+                                viewModel.addManualPayment(amountPaise, payerName, announceNow)
+                                Toast.makeText(
+                                    appContext,
+                                    "Manual payment saved",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            },
+                            onDeletePayment = { paymentId ->
+                                viewModel.deletePayment(paymentId)
+                                Toast.makeText(
+                                    appContext,
+                                    "Entry deleted",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            },
                             onClearHistory = viewModel::clearHistory,
                         )
 
@@ -256,10 +336,44 @@ fun MainScreen(
                             },
                             onOpenPrivacyDisclosure = { showDisclosureDialog = true },
                             onClearHistory = viewModel::clearHistory,
+                            isBackupInProgress = isBackupInProgress,
+                            onExportBackup = {
+                                try {
+                                    exportBackupLauncher.launch(defaultBackupFileName())
+                                } catch (_: ActivityNotFoundException) {
+                                    Toast.makeText(
+                                        appContext,
+                                        "No file manager app found to save backup",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                            onImportBackup = {
+                                try {
+                                    importBackupLauncher.launch(
+                                        arrayOf(
+                                            "application/json",
+                                            "text/plain",
+                                            "application/octet-stream",
+                                        ),
+                                    )
+                                } catch (_: ActivityNotFoundException) {
+                                    Toast.makeText(
+                                        appContext,
+                                        "No file manager app found to open backup",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
                         )
                     }
                 }
             }
         }
     }
+}
+
+private fun defaultBackupFileName(): String {
+    val dateStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    return "kannu-soundbox-backup-$dateStamp.json"
 }
