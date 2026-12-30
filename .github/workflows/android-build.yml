@@ -57,36 +57,30 @@ jobs:
             exit 1
           fi
 
-          if ! printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "${RUNNER_TEMP}/release.p12"; then
-            echo "::error::KEYSTORE_BASE64 decode failed. Re-copy Base64 from release.p12."
+          if ! printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "${RUNNER_TEMP}/payment.jks"; then
+            echo "::error::KEYSTORE_BASE64 decode failed. Re-copy Base64 from payment.jks."
             exit 1
           fi
 
-          if [ ! -s "${RUNNER_TEMP}/release.p12" ]; then
-            echo "::error::Decoded release.p12 is empty."
+          if [ ! -s "${RUNNER_TEMP}/payment.jks" ]; then
+            echo "::error::Decoded payment.jks is empty."
             exit 1
           fi
 
-          echo "Decoded keystore size: $(wc -c < "${RUNNER_TEMP}/release.p12") bytes"
-          echo "Decoded keystore SHA256: $(sha256sum "${RUNNER_TEMP}/release.p12" | awk '{print $1}')"
-          echo "Detected file type: $(file -b "${RUNNER_TEMP}/release.p12" 2>/dev/null || echo unknown)"
+          echo "Decoded keystore size: $(wc -c < "${RUNNER_TEMP}/payment.jks") bytes"
+          echo "Decoded keystore SHA256: $(sha256sum "${RUNNER_TEMP}/payment.jks" | awk '{print $1}')"
+          echo "Detected file type: $(file -b "${RUNNER_TEMP}/payment.jks" 2>/dev/null || echo unknown)"
 
           if ! output=$(keytool -list \
-            -storetype PKCS12 \
-            -keystore "${RUNNER_TEMP}/release.p12" \
+            -keystore "${RUNNER_TEMP}/payment.jks" \
             -storepass "$STORE_PASSWORD" \
             -alias "$KEY_ALIAS" 2>&1); then
             printf '%s\n' "$output"
             echo "::error::Keystore verification failed (see message above)."
             echo "--- Checking without alias ---"
             keytool -list \
-              -storetype PKCS12 \
-              -keystore "${RUNNER_TEMP}/release.p12" \
+              -keystore "${RUNNER_TEMP}/payment.jks" \
               -storepass "$STORE_PASSWORD" 2>&1 || true
-            echo "--- Checking with OpenSSL ---"
-            openssl pkcs12 -in "${RUNNER_TEMP}/release.p12" -passin env:STORE_PASSWORD -info -noout -nokeys 2>&1 \
-              || openssl pkcs12 -legacy -in "${RUNNER_TEMP}/release.p12" -passin env:STORE_PASSWORD -info -noout -nokeys 2>&1 \
-              || true
             exit 1
           fi
 
@@ -94,7 +88,7 @@ jobs:
 
       - name: Build Signed Release APK
         env:
-          KEYSTORE_PATH: ${{ runner.temp }}/release.p12
+          KEYSTORE_PATH: ${{ runner.temp }}/payment.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
@@ -110,4 +104,4 @@ jobs:
 
       - name: Remove temporary keystore
         if: always()
-        run: rm -f "${RUNNER_TEMP}/release.p12"
+        run: rm -f "${RUNNER_TEMP}/payment.jks"
