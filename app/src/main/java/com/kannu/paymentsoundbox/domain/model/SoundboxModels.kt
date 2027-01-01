@@ -16,6 +16,59 @@ enum class SoundboxLanguage(
     }
 }
 
+enum class UpiAppOption(
+    val packageName: String,
+    val displayName: String,
+) {
+    PHONEPE(packageName = "com.phonepe.app", displayName = "PhonePe"),
+    PHONEPE_BUSINESS(packageName = "com.phonepe.app.business", displayName = "PhonePe Business"),
+    GPAY(packageName = "com.google.android.apps.nbu.paisa.user", displayName = "Google Pay (GPay)"),
+    GPAY_BUSINESS(packageName = "com.google.android.apps.nbu.paisa.merchant", displayName = "GPay Business"),
+    PAYTM(packageName = "net.one97.paytm", displayName = "Paytm"),
+    PAYTM_BUSINESS(packageName = "com.paytm.business", displayName = "Paytm Business"),
+    FAMAPP(packageName = "com.fampay.in", displayName = "FamApp (FamPay)"),
+    BHARATPE_BUSINESS(packageName = "com.bharatpe.app", displayName = "BharatPe Business"),
+    BHARATPE(packageName = "com.postpe.app", displayName = "BharatPe"),
+    BHIM(packageName = "in.org.npci.upiapp", displayName = "BHIM"),
+    AMAZON_PAY(packageName = "in.amazon.mShop.android.shopping", displayName = "Amazon Pay"),
+    ;
+
+    companion object {
+        fun fromPackage(packageName: String): UpiAppOption? {
+            return entries.firstOrNull { it.packageName == packageName }
+        }
+    }
+}
+
+enum class SmsAppOption(
+    val packageName: String,
+    val displayName: String,
+) {
+    GOOGLE_MESSAGES(packageName = "com.google.android.apps.messaging", displayName = "Google Messages"),
+    SYSTEM_MESSAGES(packageName = "com.android.mms", displayName = "Vivo / Default Messages"),
+    SAMSUNG_MESSAGES(packageName = "com.samsung.android.messaging", displayName = "Samsung Messages"),
+    ;
+
+    companion object {
+        fun fromPackage(packageName: String): SmsAppOption? {
+            return entries.firstOrNull { it.packageName == packageName }
+        }
+    }
+}
+
+data class CustomAppEntry(
+    val packageName: String,
+    val displayName: String,
+    val enabled: Boolean = true,
+    val isSmsApp: Boolean = false,
+)
+
+data class CustomBankSenderEntry(
+    val senderCode: String,
+    val displayName: String,
+    val enabled: Boolean = true,
+)
+
 data class SoundboxSettings(
     val isServiceActive: Boolean = true,
     val voiceEnabled: Boolean = true,
@@ -28,14 +81,59 @@ data class SoundboxSettings(
     val customMessageText: String = "",
     val duplicateFilterEnabled: Boolean = true,
     val duplicateWindowSeconds: Int = 15,
+    // Existing PhonePe flags kept intact for compatibility
     val detectPhonePeConsumer: Boolean = true,
     val detectPhonePeBusiness: Boolean = false,
+    // Built-in Multi-UPI flags
+    val detectGPay: Boolean = false,
+    val detectGPayBusiness: Boolean = false,
+    val detectPaytm: Boolean = false,
+    val detectPaytmBusiness: Boolean = false,
+    val detectFamApp: Boolean = false,
+    val detectBharatPeBusiness: Boolean = false,
+    val detectBharatPe: Boolean = false,
+    val detectBhim: Boolean = false,
+    val detectAmazonPay: Boolean = false,
+    // Manually added payment or SMS apps
+    val customApps: List<CustomAppEntry> = emptyList(),
+    // Bank SMS via SMS app notifications (no SMS runtime permission required)
+    val detectBankSms: Boolean = false,
+    val detectGoogleMessages: Boolean = true,
+    val detectSystemMessages: Boolean = true,
+    val detectSamsungMessages: Boolean = true,
+    val bankSmsAllowAllHeaders: Boolean = true,
+    val customBankSenders: List<CustomBankSenderEntry> = emptyList(),
+    // Content filters
     val requireIncomingKeywords: Boolean = true,
     val ignoreBalanceAndWallet: Boolean = true,
     val ignoreOutgoingPayments: Boolean = true,
     val minimumAmountRupees: Int = 1,
     val customIgnoredKeywords: String = "",
-)
+) {
+    fun isUpiAppEnabled(option: UpiAppOption): Boolean {
+        return when (option) {
+            UpiAppOption.PHONEPE -> detectPhonePeConsumer
+            UpiAppOption.PHONEPE_BUSINESS -> detectPhonePeBusiness
+            UpiAppOption.GPAY -> detectGPay
+            UpiAppOption.GPAY_BUSINESS -> detectGPayBusiness
+            UpiAppOption.PAYTM -> detectPaytm
+            UpiAppOption.PAYTM_BUSINESS -> detectPaytmBusiness
+            UpiAppOption.FAMAPP -> detectFamApp
+            UpiAppOption.BHARATPE_BUSINESS -> detectBharatPeBusiness
+            UpiAppOption.BHARATPE -> detectBharatPe
+            UpiAppOption.BHIM -> detectBhim
+            UpiAppOption.AMAZON_PAY -> detectAmazonPay
+        }
+    }
+
+    fun isSmsAppEnabled(option: SmsAppOption): Boolean {
+        return when (option) {
+            SmsAppOption.GOOGLE_MESSAGES -> detectGoogleMessages
+            SmsAppOption.SYSTEM_MESSAGES -> detectSystemMessages
+            SmsAppOption.SAMSUNG_MESSAGES -> detectSamsungMessages
+        }
+    }
+}
 
 data class PaymentRecord(
     val id: Long,
