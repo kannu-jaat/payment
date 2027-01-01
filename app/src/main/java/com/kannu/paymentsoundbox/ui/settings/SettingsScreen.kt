@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +19,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.BatteryChargingFull
@@ -28,7 +31,10 @@ import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Sms
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Warning
@@ -39,6 +45,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -48,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,12 +67,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kannu.paymentsoundbox.R
 import com.kannu.paymentsoundbox.domain.formatter.AmountFormatter
+import com.kannu.paymentsoundbox.domain.model.CustomAppEntry
+import com.kannu.paymentsoundbox.domain.model.CustomBankSenderEntry
+import com.kannu.paymentsoundbox.domain.model.SmsAppOption
 import com.kannu.paymentsoundbox.domain.model.SoundboxLanguage
 import com.kannu.paymentsoundbox.domain.model.TtsVoiceStatus
+import com.kannu.paymentsoundbox.domain.model.UpiAppOption
 import com.kannu.paymentsoundbox.ui.SoundboxUiState
 import com.kannu.paymentsoundbox.ui.components.ClearHistoryConfirmDialog
 import com.kannu.paymentsoundbox.ui.components.SectionHeader
@@ -82,7 +95,25 @@ import com.kannu.paymentsoundbox.ui.theme.SurfaceBorder
 import com.kannu.paymentsoundbox.ui.theme.SurfaceMuted
 import com.kannu.paymentsoundbox.ui.theme.TextSecondary
 import com.kannu.paymentsoundbox.ui.theme.TextTertiary
+import java.util.Locale
 import kotlin.math.roundToInt
+
+private val PRIMARY_UPI_APPS = listOf(
+    UpiAppOption.PHONEPE,
+    UpiAppOption.PHONEPE_BUSINESS,
+    UpiAppOption.GPAY,
+    UpiAppOption.PAYTM,
+    UpiAppOption.FAMAPP,
+)
+
+private val MORE_UPI_APPS = listOf(
+    UpiAppOption.GPAY_BUSINESS,
+    UpiAppOption.PAYTM_BUSINESS,
+    UpiAppOption.BHARATPE_BUSINESS,
+    UpiAppOption.BHARATPE,
+    UpiAppOption.BHIM,
+    UpiAppOption.AMAZON_PAY,
+)
 
 @Composable
 fun SettingsScreen(
@@ -114,16 +145,73 @@ fun SettingsScreen(
     isBackupInProgress: Boolean = false,
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
+    onUpiAppEnabledChange: (UpiAppOption, Boolean) -> Unit = { option, enabled ->
+        when (option) {
+            UpiAppOption.PHONEPE -> onDetectPhonePeConsumerChange(enabled)
+            UpiAppOption.PHONEPE_BUSINESS -> onDetectPhonePeBusinessChange(enabled)
+            else -> Unit
+        }
+    },
+    onDetectBankSmsChange: (Boolean) -> Unit = {},
+    onSmsAppEnabledChange: (SmsAppOption, Boolean) -> Unit = { _, _ -> },
+    onBankSmsAllowAllHeadersChange: (Boolean) -> Unit = {},
+    onAddCustomApp: (rawPackageOrPlayUrl: String, displayName: String, isSmsApp: Boolean) -> Boolean = { _, _, _ -> false },
+    onCustomAppEnabledChange: (String, Boolean) -> Unit = { _, _ -> },
+    onRemoveCustomApp: (String) -> Unit = {},
+    onAddCustomBankSender: (rawSenderCode: String, displayName: String) -> Boolean = { _, _ -> false },
+    onCustomBankSenderEnabledChange: (String, Boolean) -> Unit = { _, _ -> },
+    onRemoveCustomBankSender: (String) -> Unit = {},
+    onClearRecentDiscovery: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showClearDialog by remember { mutableStateOf(false) }
     var vivoExpanded by remember { mutableStateOf(true) }
+    var moreUpiExpanded by remember { mutableStateOf(false) }
+    var showAddPaymentAppForm by remember { mutableStateOf(false) }
+    var showAddSmsAppForm by remember { mutableStateOf(false) }
+    var showAddBankForm by remember { mutableStateOf(false) }
+
     var customKeywordsDraft by remember(state.settings.customIgnoredKeywords) {
         mutableStateOf(state.settings.customIgnoredKeywords)
     }
     var customMessageDraft by remember(state.settings.customMessageText) {
         mutableStateOf(state.settings.customMessageText)
     }
+
+    // Manual payment app input state
+    var customAppNameDraft by remember { mutableStateOf("") }
+    var customAppPkgDraft by remember { mutableStateOf("") }
+    var customAppError by remember { mutableStateOf<String?>(null) }
+
+    // Manual SMS app input state
+    var customSmsAppNameDraft by remember { mutableStateOf("") }
+    var customSmsAppPkgDraft by remember { mutableStateOf("") }
+    var customSmsAppError by remember { mutableStateOf<String?>(null) }
+
+    // Manual bank sender input state
+    var customBankNameDraft by remember { mutableStateOf("") }
+    var customBankCodeDraft by remember { mutableStateOf("") }
+    var customBankError by remember { mutableStateOf<String?>(null) }
+
+    val customPaymentApps = remember(state.settings.customApps) {
+        state.settings.customApps.filterNot { it.isSmsApp }
+    }
+    val customSmsApps = remember(state.settings.customApps) {
+        state.settings.customApps.filter { it.isSmsApp }
+    }
+    val existingCustomPackageSet = remember(state.settings.customApps) {
+        state.settings.customApps.map { it.packageName }.toSet()
+    }
+    val unaddedRecentPackages = remember(state.recentNotificationPackages, existingCustomPackageSet) {
+        state.recentNotificationPackages.filterNot { it in existingCustomPackageSet }
+    }
+    val existingBankCodeSet = remember(state.settings.customBankSenders) {
+        state.settings.customBankSenders.map { it.senderCode.uppercase(Locale.ROOT) }.toSet()
+    }
+    val unaddedRecentSenders = remember(state.recentSmsSenders, existingBankCodeSet) {
+        state.recentSmsSenders.filterNot { it.uppercase(Locale.ROOT) in existingBankCodeSet }
+    }
+    val enabledMoreUpiCount = MORE_UPI_APPS.count { state.settings.isUpiAppEnabled(it) }
 
     if (showClearDialog) {
         ClearHistoryConfirmDialog(
@@ -375,7 +463,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. Notification Filters
+            // 2. Notification Filters (Multi-UPI + Manual Apps)
             item {
                 SectionHeader(
                     title = stringResource(R.string.section_filters),
@@ -385,22 +473,595 @@ fun SettingsScreen(
 
             item {
                 WhiteCard {
-                    ToggleSettingRow(
-                        title = stringResource(R.string.setting_phonepe),
-                        subtitle = stringResource(R.string.setting_phonepe_desc),
-                        checked = state.settings.detectPhonePeConsumer,
-                        onCheckedChange = onDetectPhonePeConsumerChange,
-                        testTag = "filter_phonepe_switch",
+                    Text(
+                        text = "Payment Apps (Multi-UPI)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
-                    SettingsDivider()
-                    ToggleSettingRow(
-                        title = stringResource(R.string.setting_phonepe_business),
-                        subtitle = stringResource(R.string.setting_phonepe_business_desc),
-                        checked = state.settings.detectPhonePeBusiness,
-                        onCheckedChange = onDetectPhonePeBusinessChange,
-                        testTag = "filter_phonepe_business_switch",
+                    Text(
+                        text = "Turn ON the UPI apps you receive payments on.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
                     )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    PRIMARY_UPI_APPS.forEachIndexed { index, option ->
+                        if (index > 0) SettingsDivider()
+                        ToggleSettingRow(
+                            title = option.displayName,
+                            subtitle = option.packageName,
+                            checked = state.settings.isUpiAppEnabled(option),
+                            onCheckedChange = { enabled -> onUpiAppEnabledChange(option, enabled) },
+                            testTag = "filter_upi_${option.name.lowercase(Locale.ROOT)}_switch",
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SurfaceMuted)
+                            .clickable { moreUpiExpanded = !moreUpiExpanded }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = if (enabledMoreUpiCount > 0) {
+                                "More UPI Apps (${MORE_UPI_APPS.size}) • $enabledMoreUpiCount ON"
+                            } else {
+                                "More UPI Apps (${MORE_UPI_APPS.size})"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = EmeraldPrimary,
+                        )
+                        Icon(
+                            imageVector = if (moreUpiExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = EmeraldPrimary,
+                        )
+                    }
+
+                    AnimatedVisibility(visible = moreUpiExpanded) {
+                        Column(modifier = Modifier.padding(top = 10.dp)) {
+                            MORE_UPI_APPS.forEachIndexed { index, option ->
+                                if (index > 0) SettingsDivider()
+                                ToggleSettingRow(
+                                    title = option.displayName,
+                                    subtitle = option.packageName,
+                                    checked = state.settings.isUpiAppEnabled(option),
+                                    onCheckedChange = { enabled -> onUpiAppEnabledChange(option, enabled) },
+                                    testTag = "filter_upi_${option.name.lowercase(Locale.ROOT)}_switch",
+                                )
+                            }
+                        }
+                    }
+
+                    if (customPaymentApps.isNotEmpty()) {
+                        SettingsDivider()
+                        Text(
+                            text = "Custom Payment Apps",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        customPaymentApps.forEachIndexed { index, entry ->
+                            if (index > 0) SettingsDivider()
+                            CustomAppRow(
+                                entry = entry,
+                                onToggle = { enabled -> onCustomAppEnabledChange(entry.packageName, enabled) },
+                                onRemove = { onRemoveCustomApp(entry.packageName) },
+                            )
+                        }
+                    }
+
                     SettingsDivider()
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showAddPaymentAppForm = !showAddPaymentAppForm }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = EmeraldPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Add Another Payment App",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = EmeraldPrimary,
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showAddPaymentAppForm) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = EmeraldPrimary,
+                        )
+                    }
+
+                    AnimatedVisibility(visible = showAddPaymentAppForm) {
+                        Column(
+                            modifier = Modifier.padding(top = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (unaddedRecentPackages.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Recent Notification Apps (1-tap add)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                    )
+                                    TextButton(
+                                        onClick = onClearRecentDiscovery,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    ) {
+                                        Text("Clear")
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    unaddedRecentPackages.forEach { pkg ->
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = {
+                                                onAddCustomApp(pkg, suggestDisplayName(pkg), false)
+                                                customAppError = null
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Add,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = pkg,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = customAppNameDraft,
+                                onValueChange = { customAppNameDraft = it },
+                                label = { Text("App Name (optional)") },
+                                placeholder = { Text("e.g. Navi, super.money, Slice") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = customAppPkgDraft,
+                                onValueChange = {
+                                    customAppPkgDraft = it
+                                    customAppError = null
+                                },
+                                label = { Text("Package Name or Play Store Link") },
+                                placeholder = { Text("e.g. com.naviapp or play.google.com/...") },
+                                singleLine = true,
+                                isError = customAppError != null,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("custom_app_package_input"),
+                            )
+                            if (customAppError != null) {
+                                Text(
+                                    text = customAppError.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = DangerRed,
+                                )
+                            } else {
+                                Text(
+                                    text = "Only package names are recorded in RAM for quick add — raw notifications stay unread.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextTertiary,
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    val added = onAddCustomApp(
+                                        customAppPkgDraft,
+                                        customAppNameDraft,
+                                        false,
+                                    )
+                                    if (added) {
+                                        customAppNameDraft = ""
+                                        customAppPkgDraft = ""
+                                        customAppError = null
+                                    } else {
+                                        customAppError = "Enter a valid package name (e.g. com.example.app) or Play Store link."
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = EmeraldPrimary,
+                                    contentColor = PureWhite,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("add_custom_app_button"),
+                            ) {
+                                Text("Add Payment App")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2B. Bank SMS Alerts (Notification Mode - Option A)
+            item {
+                SectionHeader(
+                    title = "Bank SMS Alerts (No SMS Permission)",
+                    icon = Icons.Outlined.Sms,
+                )
+            }
+
+            item {
+                WhiteCard {
+                    ToggleSettingRow(
+                        title = "Enable Bank SMS Alerts",
+                        subtitle = "Reads credit alerts from SMS app notifications only. Tip: Keep OFF when using UPI app alerts.",
+                        checked = state.settings.detectBankSms,
+                        onCheckedChange = onDetectBankSmsChange,
+                        testTag = "filter_bank_sms_switch",
+                    )
+
+                    AnimatedVisibility(visible = state.settings.detectBankSms) {
+                        Column(modifier = Modifier.padding(top = 12.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = AmberContainer,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Warning,
+                                        contentDescription = null,
+                                        tint = AmberWarning,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "From Jan 1, 2027, banks must send instant SMS alerts only above ₹500 (SMS for ₹500 or less is optional). Keep UPI app alerts ON for small payments.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = AmberWarning,
+                                    )
+                                }
+                            }
+
+                            SettingsDivider()
+
+                            Text(
+                                text = "SMS Apps",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            SmsAppOption.entries.forEachIndexed { index, option ->
+                                if (index > 0) SettingsDivider()
+                                ToggleSettingRow(
+                                    title = option.displayName,
+                                    subtitle = option.packageName,
+                                    checked = state.settings.isSmsAppEnabled(option),
+                                    onCheckedChange = { enabled -> onSmsAppEnabledChange(option, enabled) },
+                                    testTag = "filter_sms_${option.name.lowercase(Locale.ROOT)}_switch",
+                                )
+                            }
+
+                            if (customSmsApps.isNotEmpty()) {
+                                SettingsDivider()
+                                customSmsApps.forEachIndexed { index, entry ->
+                                    if (index > 0) SettingsDivider()
+                                    CustomAppRow(
+                                        entry = entry,
+                                        onToggle = { enabled -> onCustomAppEnabledChange(entry.packageName, enabled) },
+                                        onRemove = { onRemoveCustomApp(entry.packageName) },
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showAddSmsAppForm = !showAddSmsAppForm }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "+ Add Another SMS App",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = EmeraldPrimary,
+                                )
+                                Icon(
+                                    imageVector = if (showAddSmsAppForm) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = null,
+                                    tint = EmeraldPrimary,
+                                )
+                            }
+
+                            AnimatedVisibility(visible = showAddSmsAppForm) {
+                                Column(
+                                    modifier = Modifier.padding(top = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = customSmsAppNameDraft,
+                                        onValueChange = { customSmsAppNameDraft = it },
+                                        label = { Text("SMS App Name (optional)") },
+                                        placeholder = { Text("e.g. Textra, Pulse SMS") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    OutlinedTextField(
+                                        value = customSmsAppPkgDraft,
+                                        onValueChange = {
+                                            customSmsAppPkgDraft = it
+                                            customSmsAppError = null
+                                        },
+                                        label = { Text("Package Name or Play Store Link") },
+                                        placeholder = { Text("e.g. com.textra") },
+                                        singleLine = true,
+                                        isError = customSmsAppError != null,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    if (customSmsAppError != null) {
+                                        Text(
+                                            text = customSmsAppError.orEmpty(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = DangerRed,
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val added = onAddCustomApp(
+                                                customSmsAppPkgDraft,
+                                                customSmsAppNameDraft,
+                                                true,
+                                            )
+                                            if (added) {
+                                                customSmsAppNameDraft = ""
+                                                customSmsAppPkgDraft = ""
+                                                customSmsAppError = null
+                                            } else {
+                                                customSmsAppError = "Enter a valid SMS app package name."
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp),
+                                    ) {
+                                        Text("Add SMS App")
+                                    }
+                                }
+                            }
+
+                            SettingsDivider()
+
+                            ToggleSettingRow(
+                                title = "Allow All Bank Headers",
+                                subtitle = "Auto-accept valid Indian alphanumeric headers (-T / -S). Personal mobile numbers & promo (-P) SMS stay ignored.",
+                                checked = state.settings.bankSmsAllowAllHeaders,
+                                onCheckedChange = onBankSmsAllowAllHeadersChange,
+                                testTag = "bank_sms_all_headers_switch",
+                            )
+
+                            if (state.settings.customBankSenders.isNotEmpty()) {
+                                SettingsDivider()
+                                Text(
+                                    text = "Custom Bank Rules",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "Turn OFF a sender to mute it even in Allow All mode.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextTertiary,
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                state.settings.customBankSenders.forEachIndexed { index, entry ->
+                                    if (index > 0) SettingsDivider()
+                                    CustomBankSenderRow(
+                                        entry = entry,
+                                        onToggle = { enabled ->
+                                            onCustomBankSenderEnabledChange(entry.senderCode, enabled)
+                                        },
+                                        onRemove = { onRemoveCustomBankSender(entry.senderCode) },
+                                    )
+                                }
+                            }
+
+                            SettingsDivider()
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showAddBankForm = !showAddBankForm }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = null,
+                                        tint = EmeraldPrimary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "Add Bank Sender ID Manually",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = EmeraldPrimary,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (showAddBankForm) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = null,
+                                    tint = EmeraldPrimary,
+                                )
+                            }
+
+                            AnimatedVisibility(visible = showAddBankForm) {
+                                Column(
+                                    modifier = Modifier.padding(top = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (unaddedRecentSenders.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "Recent SMS Senders (1-tap add)",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = TextSecondary,
+                                            )
+                                            TextButton(
+                                                onClick = onClearRecentDiscovery,
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            ) {
+                                                Text("Clear")
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            unaddedRecentSenders.forEach { senderCode ->
+                                                FilterChip(
+                                                    selected = false,
+                                                    onClick = {
+                                                        onAddCustomBankSender(senderCode, senderCode)
+                                                        customBankError = null
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Add,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp),
+                                                        )
+                                                    },
+                                                    label = { Text(senderCode) },
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    OutlinedTextField(
+                                        value = customBankNameDraft,
+                                        onValueChange = { customBankNameDraft = it },
+                                        label = { Text("Bank Name (optional)") },
+                                        placeholder = { Text("e.g. HDFC Bank, SBI, PNB") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    OutlinedTextField(
+                                        value = customBankCodeDraft,
+                                        onValueChange = {
+                                            customBankCodeDraft = it
+                                            customBankError = null
+                                        },
+                                        label = { Text("Sender Code / Header") },
+                                        placeholder = { Text("e.g. HDFCBK or VM-SBIUPI-S") },
+                                        singleLine = true,
+                                        isError = customBankError != null,
+                                        keyboardOptions = KeyboardOptions(
+                                            capitalization = KeyboardCapitalization.Characters,
+                                        ),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("custom_bank_sender_input"),
+                                    )
+                                    if (customBankError != null) {
+                                        Text(
+                                            text = customBankError.orEmpty(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = DangerRed,
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "Prefix (VM-) and suffix (-T / -S) are cleaned automatically. Phone numbers are blocked.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextTertiary,
+                                        )
+                                    }
+                                    Button(
+                                        onClick = {
+                                            val added = onAddCustomBankSender(
+                                                customBankCodeDraft,
+                                                customBankNameDraft,
+                                            )
+                                            if (added) {
+                                                customBankNameDraft = ""
+                                                customBankCodeDraft = ""
+                                                customBankError = null
+                                            } else {
+                                                customBankError = "Enter a valid bank header (e.g. HDFCBK). Mobile numbers are not allowed."
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = EmeraldPrimary,
+                                            contentColor = PureWhite,
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("add_custom_bank_button"),
+                                    ) {
+                                        Text("Add Bank Sender")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2C. Content & Safety Filters
+            item {
+                WhiteCard {
                     ToggleSettingRow(
                         title = stringResource(R.string.setting_incoming_keywords),
                         subtitle = stringResource(R.string.setting_incoming_keywords_desc),
@@ -780,6 +1441,118 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun CustomAppRow(
+    entry: CustomAppEntry,
+    onToggle: (Boolean) -> Unit,
+    onRemove: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+                text = entry.displayName,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = entry.packageName,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(
+                checked = entry.enabled,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = PureWhite,
+                    checkedTrackColor = EmeraldPrimary,
+                ),
+            )
+            IconButton(onClick = onRemove) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Remove ${entry.displayName}",
+                    tint = DangerRed,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CustomBankSenderRow(
+    entry: CustomBankSenderEntry,
+    onToggle: (Boolean) -> Unit,
+    onRemove: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+                text = entry.displayName,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "Header: ${entry.senderCode}",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(
+                checked = entry.enabled,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = PureWhite,
+                    checkedTrackColor = EmeraldPrimary,
+                ),
+            )
+            IconButton(onClick = onRemove) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Remove ${entry.displayName}",
+                    tint = DangerRed,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+private fun suggestDisplayName(packageName: String): String {
+    val tail = packageName.substringAfterLast('.').trim()
+    val chosen = if (tail.equals("android", true) || tail.equals("app", true) || tail.length < 3) {
+        packageName.split('.').getOrNull(1).orEmpty().ifBlank { tail }
+    } else {
+        tail
+    }
+    return chosen.replaceFirstChar { ch ->
+        if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString()
     }
 }
 
