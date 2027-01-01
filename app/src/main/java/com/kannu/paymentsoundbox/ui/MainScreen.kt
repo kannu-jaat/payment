@@ -365,6 +365,65 @@ fun MainScreen(
                                     ).show()
                                 }
                             },
+                            onUpiAppEnabledChange = viewModel::setUpiAppEnabled,
+                            onDetectBankSmsChange = viewModel::setDetectBankSms,
+                            onSmsAppEnabledChange = viewModel::setSmsAppEnabled,
+                            onBankSmsAllowAllHeadersChange = viewModel::setBankSmsAllowAllHeaders,
+                            onAddCustomApp = { rawPackageOrPlayUrl, displayName, isSmsApp ->
+                                val added = viewModel.addCustomApp(
+                                    rawPackageOrPlayUrl = rawPackageOrPlayUrl,
+                                    displayName = displayName,
+                                    isSmsApp = isSmsApp,
+                                )
+                                if (added) {
+                                    Toast.makeText(
+                                        appContext,
+                                        if (isSmsApp) "SMS app saved & enabled" else "Payment app saved & enabled",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                                added
+                            },
+                            onCustomAppEnabledChange = viewModel::setCustomAppEnabled,
+                            onRemoveCustomApp = { packageName ->
+                                viewModel.removeCustomApp(packageName)
+                                Toast.makeText(
+                                    appContext,
+                                    "App removed",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            },
+                            onAddCustomBankSender = { rawSenderCode, displayName ->
+                                val added = viewModel.addCustomBankSender(
+                                    rawSenderCode = rawSenderCode,
+                                    displayName = displayName,
+                                )
+                                if (added) {
+                                    Toast.makeText(
+                                        appContext,
+                                        "Bank sender saved & enabled",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                                added
+                            },
+                            onCustomBankSenderEnabledChange = viewModel::setCustomBankSenderEnabled,
+                            onRemoveCustomBankSender = { senderCode ->
+                                viewModel.removeCustomBankSender(senderCode)
+                                Toast.makeText(
+                                    appContext,
+                                    "Bank sender removed",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            },
+                            onClearRecentDiscovery = {
+                                viewModel.clearRecentDiscoveryLists()
+                                Toast.makeText(
+                                    appContext,
+                                    "Recent list cleared",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            },
                         )
                     }
                 }
