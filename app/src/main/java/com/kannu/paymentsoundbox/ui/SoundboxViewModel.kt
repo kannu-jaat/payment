@@ -12,9 +12,12 @@ import com.kannu.paymentsoundbox.domain.formatter.AmountFormatter
 import com.kannu.paymentsoundbox.domain.model.DashboardStats
 import com.kannu.paymentsoundbox.domain.model.ListenerConnectionState
 import com.kannu.paymentsoundbox.domain.model.PaymentRecord
+import com.kannu.paymentsoundbox.domain.model.SmsAppOption
 import com.kannu.paymentsoundbox.domain.model.SoundboxLanguage
 import com.kannu.paymentsoundbox.domain.model.SoundboxSettings
 import com.kannu.paymentsoundbox.domain.model.TtsVoiceStatus
+import com.kannu.paymentsoundbox.domain.model.UpiAppOption
+import com.kannu.paymentsoundbox.domain.parser.PaymentNotificationParser
 import com.kannu.paymentsoundbox.service.NotificationAccessHelper
 import com.kannu.paymentsoundbox.service.PaymentNotificationListenerService
 import kotlinx.coroutines.CancellationException
@@ -40,6 +43,8 @@ data class SoundboxUiState(
     val voiceStatus: TtsVoiceStatus = TtsVoiceStatus.Initializing,
     val isMediaVolumeMuted: Boolean = false,
     val isPhonePeInstalled: Boolean = false,
+    val recentNotificationPackages: List<String> = emptyList(),
+    val recentSmsSenders: List<String> = emptyList(),
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -99,12 +104,20 @@ class SoundboxViewModel(
         )
     }
 
+    private val recentDiscoveryFlow = combine(
+        PaymentNotificationListenerService.recentNotificationPackages,
+        PaymentNotificationListenerService.recentSmsSenders,
+    ) { recentApps, recentSenders ->
+        recentApps to recentSenders
+    }
+
     val uiState: StateFlow<SoundboxUiState> = combine(
         container.preferencesRepository.settingsFlow,
         statsFlow,
         container.paymentRepository.allPayments,
         environmentFlow,
-    ) { settings, stats, payments, env ->
+        recentDiscoveryFlow,
+    ) { settings, stats, payments, env, recent ->
         SoundboxUiState(
             settings = settings,
             stats = stats,
@@ -114,6 +127,8 @@ class SoundboxViewModel(
             voiceStatus = env.voiceStatus,
             isMediaVolumeMuted = env.muted,
             isPhonePeInstalled = env.phonePeInstalled,
+            recentNotificationPackages = recent.first,
+            recentSmsSenders = recent.second,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -216,6 +231,99 @@ class SoundboxViewModel(
         viewModelScope.launch {
             container.preferencesRepository.setDetectPhonePeBusiness(enabled)
         }
+    }
+
+    fun setUpiAppEnabled(option: UpiAppOption, enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepository.setUpiAppEnabled(option, enabled)
+        }
+    }
+
+    fun setDetectBankSms(enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepository.setDetectBankSms(enabled)
+        }
+    }
+
+    fun setSmsAppEnabled(option: SmsAppOption, enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepository.setSmsAppEnabled(option, enabled)
+        }
+    }
+
+    fun setBankSmsAllowAllHeaders(allowAll: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepository.setBankSmsAllowAllHeaders(allowAll)
+        }
+    }
+
+    fun addCustomApp(
+        rawPackageOrPlayUrl: String,
+        displayName: String,
+        isSmsApp: Boolean = false,
+    ): Boolean {
+        val pkg = PaymentNotificationParser.normalizePackageName(rawPackageOrPlayUrl) ?: return false
+
+        // Enable built-in option instead of creating a duplicate custom entry.
+        UpiAppOption.fromPackage(pkg)?.let { builtIn ->
+            setUpiAppEnabled(builtIn, true)
+            return true
+        }
+        SmsAppOption.fromPackage(pkg)?.let { builtIn ->
+            setSmsAppEnabled(builtIn, true)
+            return true
+        }
+
+        viewModelScope.launch {
+            container.preferencesRepository.addOrUpdateCustomApp(
+                rawPackageName = pkg,
+                displayName = displayName,
+                isSmsApp = isSmsApp,
+            )
+        }
+        return true
+    }
+
+    fun setCustomAppEnabled(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepository.setCustomAppEnabled(packageName, enabled)
+        }
+    }
+
+    fun removeCustomApp(packageName: String) {
+        viewModelScope.launch {
+            container.preferencesRepository.removeCustomApp(packageName)
+        }
+    }
+
+    fun addCustomBankSender(
+        rawSenderCode: String,
+        displayName: String,
+    ): Boolean {
+        val code = PaymentNotificationParser.normalizeBankSenderCode(rawSenderCode) ?: return false
+        viewModelScope.launch {
+            container.preferencesRepository.addOrUpdateCustomBankSender(
+                rawSenderCode = code,
+                displayName = displayName,
+            )
+        }
+        return true
+    }
+
+    fun setCustomBankSenderEnabled(senderCode: String, enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepository.setCustomBankSenderEnabled(senderCode, enabled)
+        }
+    }
+
+    fun removeCustomBankSender(senderCode: String) {
+        viewModelScope.launch {
+            container.preferencesRepository.removeCustomBankSender(senderCode)
+        }
+    }
+
+    fun clearRecentDiscoveryLists() {
+        PaymentNotificationListenerService.clearRecentDiscovery()
     }
 
     fun setRequireIncomingKeywords(enabled: Boolean) {
