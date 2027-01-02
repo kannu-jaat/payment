@@ -1,7 +1,9 @@
 package com.kannu.paymentsoundbox.domain.parser
 
 import com.kannu.paymentsoundbox.domain.model.IgnoreReason
+import com.kannu.paymentsoundbox.domain.model.NotificationFormatRule
 import com.kannu.paymentsoundbox.domain.model.NotificationParseResult
+import com.kannu.paymentsoundbox.domain.model.NotificationTemplateField
 import com.kannu.paymentsoundbox.domain.model.ParsedPayment
 import com.kannu.paymentsoundbox.domain.model.SmsAppOption
 import com.kannu.paymentsoundbox.domain.model.SoundboxSettings
@@ -10,11 +12,16 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.Locale
 
+data class TemplateMatchResult(
+    val amountPaise: Long,
+    val payerName: String?,
+    val ruleId: String,
+    val ruleLabel: String,
+)
+
 /**
- * Pure, in-memory parser for Multi-UPI app notifications and Bank SMS notifications.
- *
- * Extracts payment amount in integer paise, allowed source package, and optional payer name
- * (used only for live voice announcement if enabled in settings; never stored as raw message text).
+ * Pure, in-memory parser for Multi-UPI apps, custom apps, per-app exact format templates,
+ * and Bank SMS notifications.
  */
 class PaymentNotificationParser {
 
@@ -41,8 +48,26 @@ class PaymentNotificationParser {
         )
 
         private val PHONE_CHARS_STRIP_REGEX = Regex("""[\s+\-().]""")
+        private val INVISIBLE_CHARS_REGEX = Regex("""[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]""")
+        private val MULTI_SPACE_REGEX = Regex("""\s+""")
+        private val PAREN_UPI_ID_REGEX = Regex("""\s*\([^)]*[@\d][^)]*\)\s*$""")
+        private val TITLE_SEGMENT_SPLIT_REGEX = Regex("""\s*[·•|—–]\s*""")
 
-        // Removes trailing/inline balance clauses so "Avl Bal: Rs 12,450" never blocks or hijacks amount extraction.
+        // Template tokenizer supporting {amount}, {payer}, wildcard *, and whitespace runs
+        private val TEMPLATE_TOKEN_REGEX = Regex(
+            pattern = """\{amount\}|\{payer\}|\*|\s+""",
+            options = setOf(RegexOption.IGNORE_CASE),
+        )
+        private val CURRENCY_TAIL_REGEX = Regex(
+            pattern = """(?:₹|rs\.?|inr)$""",
+            options = setOf(RegexOption.IGNORE_CASE),
+        )
+        private val PAYMENT_MARKER_REGEX = Regex(
+            pattern = """(?:₹|\brs\.?\s*[0-9]|\binr\s*[0-9]|[0-9]\s*(?:/-|rupees?|रुपये|रुपए))""",
+            options = setOf(RegexOption.IGNORE_CASE),
+        )
+
+        // Removes trailing/inline balance clauses so "Avl Bal: Rs 12,450" doesn't hijack amount extraction.
         private val BALANCE_CLAUSE_REGEX = Regex(
             pattern = """\b(?:(?:avl\.?|avbl\.?|available|total|clr\.?|clear|cur(?:rent)?|updated|closing|ledger|net|a/c|acct\.?)\s+)?bal(?:ance)?\.?(?:\s+(?:is|now))?\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:\s*(?:cr|dr)\.?)?""",
             options = setOf(RegexOption.IGNORE_CASE),
@@ -79,7 +104,6 @@ class PaymentNotificationParser {
             "verification code",
         )
 
-        // Always rejected for Bank SMS alerts regardless of filter switches.
         private val SMS_ALWAYS_IGNORED_PATTERNS = listOf(
             "otp",
             "one time password",
@@ -149,7 +173,6 @@ class PaymentNotificationParser {
             "paid to",
         )
 
-        // Catches "Payment of ₹50 to Rahul" while allowing "Payment of ₹50 received" or "to your business".
         private val OUTGOING_PAYMENT_OF_REGEX = Regex(
             pattern = """payment\s+of\s+(?:₹|rs\.?|inr)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?\s+(?:sent|paid|debited|deducted|successful\s+to|to\s+(?!your\b))""",
             options = setOf(RegexOption.IGNORE_CASE),
@@ -158,13 +181,17 @@ class PaymentNotificationParser {
         private val INCOMING_PAYMENT_PATTERNS = listOf(
             "money received",
             "payment received",
+            "received a payment",
             "received ₹",
             "received rs",
             "received inr",
             "has sent you",
+            "sent you a payment",
+            "sent you money",
             "sent you ₹",
             "sent you rs",
             "sent you inr",
+            "has paid you",
             "paid you ₹",
             "paid you rs",
             "paid you inr",
@@ -193,45 +220,50 @@ class PaymentNotificationParser {
             "received",
         )
 
-        // Priority 1: Amount immediately before credit verb (e.g. "Rs.500.00 credited to A/c...")
         private val AMOUNT_BEFORE_CREDIT_REGEX = Regex(
             pattern = """(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s+(?:has\s+been\s+|is\s+|was\s+)?(?:credited|deposited|received)""",
             options = setOf(RegexOption.IGNORE_CASE),
         )
 
-        // Priority 2: Amount immediately after credit verb (e.g. "credited with INR 1,250.50", "received ₹50")
         private val AMOUNT_AFTER_CREDIT_REGEX = Regex(
             pattern = """(?:credited|deposited|received)(?:\s+(?:with|by|for|of|amount|amt))?[:\s\-]*(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)""",
             options = setOf(RegexOption.IGNORE_CASE),
         )
 
-        // Fallback: Matches amounts with currency prefix: ₹50, ₹ 1,250.50, Rs. 500, INR 100
         private val CURRENCY_PREFIX_REGEX = Regex(
             pattern = """(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)""",
             options = setOf(RegexOption.IGNORE_CASE),
         )
 
-        // Fallback: Matches amounts with currency suffix: 50/-, 500.00 INR, 100 rupees, 100 रुपये
         private val CURRENCY_SUFFIX_REGEX = Regex(
             pattern = """([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(?:/-|inr|rupees?|रुपये|रुपए)""",
             options = setOf(RegexOption.IGNORE_CASE),
         )
 
-        // Matches: "received ₹500 from Rahul Kumar" / "from Rahul Kumar via UPI"
+        // Matches: "received ₹500 from Rahul Kumar", "from A. K. Sharma (ak@okaxis)", "from R & K Store via UPI"
         private val PAYER_FROM_REGEX = Regex(
-            pattern = """\bfrom\s+([A-Za-z\u0900-\u097F][A-Za-z0-9 .'\u0900-\u097F]{1,35}?)(?:\s+(?:via|on|using|to|for|at|in|into|upi|imps|neft|rtgs|bank|account|a/c|ref|info|phonepe|gpay|paytm|famapp|fampay|bharatpe|bhim|amazon)\b|[.,!|\n]|$)""",
+            pattern = """\bfrom\s+([A-Za-z\u0900-\u097F][A-Za-z0-9 .&'\-\u0900-\u097F]{0,42}?)(?=\s+(?:via|on|using|to|for|at|in|into|upi|imps|neft|rtgs|bank|account|a/c|acct|ref|utr|info|phonepe|gpay|google\s+pay|paytm|famapp|fampay|bharatpe|bhim|amazon|whatsapp)\b|\s*[(\[,;!|\n·•—–]|\.\s|$)""",
             options = setOf(RegexOption.IGNORE_CASE),
         )
 
-        // Matches: "Rahul Kumar has sent you ₹500" / "Rahul paid you ₹500"
+        // Matches anywhere in text (with or without app prefix): "Google Pay • Rahul Kumar paid you ₹500"
         private val PAYER_SENT_YOU_REGEX = Regex(
-            pattern = """^([A-Za-z\u0900-\u097F][A-Za-z0-9 .'\u0900-\u097F]{1,35}?)\s+(?:has\s+sent\s+you|sent\s+you|paid\s+you|ने\s+आपको|ने\s+भेजे)""",
+            pattern = """(?:^|[·•|:—–\-]\s*|\bpayment\s*:\s*)([A-Za-z\u0900-\u097F][A-Za-z0-9 .&'\-\u0900-\u097F]{1,40}?)\s+(?:has\s+sent\s+you|sent\s+you(?:\s+a\s+payment|\s+money)?|has\s+paid\s+you|paid\s+you|ने\s+आपको|ने\s+भेजे)""",
+            options = setOf(RegexOption.IGNORE_CASE),
+        )
+
+        // Matches Hindi: "राहुल कुमार से ₹500 प्राप्त हुए"
+        private val PAYER_HINDI_FROM_REGEX = Regex(
+            pattern = """(?:^|[·•|:—–\-]\s*)([A-Za-z\u0900-\u097F][A-Za-z0-9 .&'\-\u0900-\u097F]{1,40}?)\s+से\s+(?:₹|rs\.?|inr|[0-9])""",
             options = setOf(RegexOption.IGNORE_CASE),
         )
 
         private val GENERIC_NON_PAYER_WORDS = setOf(
             "money received",
             "payment received",
+            "payment alert",
+            "credit alert",
+            "transaction alert",
             "phonepe",
             "phonepe business",
             "gpay",
@@ -246,8 +278,16 @@ class PaymentNotificationParser {
             "bharatpe",
             "bharatpe business",
             "bhim",
+            "bhim upi",
             "amazon",
             "amazon pay",
+            "whatsapp",
+            "whatsapp pay",
+            "whatsapp business",
+            "navi",
+            "super.money",
+            "slice",
+            "cred",
             "upi",
             "bank",
             "account",
@@ -264,6 +304,28 @@ class PaymentNotificationParser {
             "rtgs",
             "messages",
             "sms",
+            "alert",
+            "notification",
+            "new message",
+            "received",
+            "paid",
+            "credited",
+            "txn",
+            "transaction",
+        )
+
+        private data class CompiledTemplate(
+            val regex: Regex,
+            val amountGroupIndex: Int,
+            val payerGroupIndex: Int?,
+        )
+
+        private data class ParsedSenderHeader(
+            val rawUpper: String,
+            val coreCode: String,
+            val suffix: Char?,
+            val isAutoBankHeader: Boolean,
+            val isBlockedPhoneNumber: Boolean,
         )
 
         fun isBuiltInKnownPackage(packageName: String): Boolean {
@@ -293,7 +355,7 @@ class PaymentNotificationParser {
                 return match.groupValues[2]
             }
 
-            val collapsed = upper.replace(Regex("""\s+"""), " ")
+            val collapsed = MULTI_SPACE_REGEX.replace(upper, " ")
             if (collapsed.length < 3) return null
             return collapsed.take(20)
         }
@@ -303,16 +365,268 @@ class PaymentNotificationParser {
             return parsed.isAutoBankHeader
         }
 
-        private data class ParsedSenderHeader(
-            val rawUpper: String,
-            val coreCode: String,
-            val suffix: Char?,
-            val isAutoBankHeader: Boolean,
-            val isBlockedPhoneNumber: Boolean,
-        )
+        fun sanitizeForMatching(raw: String?): String {
+            if (raw.isNullOrEmpty()) return ""
+            return INVISIBLE_CHARS_REGEX
+                .replace(raw, "")
+                .replace('\u00A0', ' ')
+                .replace(MULTI_SPACE_REGEX, " ")
+                .trim()
+        }
+
+        fun looksLikePaymentNotification(title: String?, text: String?): Boolean {
+            val combined = "${sanitizeForMatching(title)} ${sanitizeForMatching(text)}"
+            if (combined.isBlank()) return false
+            return PAYMENT_MARKER_REGEX.containsMatchIn(combined)
+        }
+
+        /**
+         * Generates an editable starter template from a captured notification sample
+         * by replacing the first detected amount with {amount}.
+         */
+        fun suggestTemplateFromSample(
+            title: String,
+            text: String,
+        ): Pair<String, NotificationTemplateField> {
+            val cleanTitle = sanitizeForMatching(title)
+            val cleanText = sanitizeForMatching(text)
+
+            val titleHasAmount = PAYMENT_MARKER_REGEX.containsMatchIn(cleanTitle)
+            val textHasAmount = PAYMENT_MARKER_REGEX.containsMatchIn(cleanText)
+
+            val (rawSource, field) = when {
+                titleHasAmount && textHasAmount -> {
+                    val merged = listOf(cleanTitle, cleanText).filter { it.isNotEmpty() }.joinToString(" ")
+                    merged to NotificationTemplateField.COMBINED
+                }
+                textHasAmount && cleanTitle.isNotEmpty() -> {
+                    "$cleanTitle $cleanText" to NotificationTemplateField.COMBINED
+                }
+                textHasAmount -> cleanText to NotificationTemplateField.TEXT
+                titleHasAmount -> cleanTitle to NotificationTemplateField.TITLE
+                else -> {
+                    val merged = listOf(cleanTitle, cleanText).filter { it.isNotEmpty() }.joinToString(" ")
+                    merged to NotificationTemplateField.COMBINED
+                }
+            }
+
+            val templated = replaceFirstAmountWithPlaceholder(rawSource)
+            return templated.take(240) to field
+        }
+
+        private fun replaceFirstAmountWithPlaceholder(input: String): String {
+            CURRENCY_PREFIX_REGEX.find(input)?.let { match ->
+                val amountGroup = match.groups[1] ?: return input
+                return input.replaceRange(amountGroup.range, "{amount}")
+            }
+            CURRENCY_SUFFIX_REGEX.find(input)?.let { match ->
+                val amountGroup = match.groups[1] ?: return input
+                return input.replaceRange(amountGroup.range, "{amount}")
+            }
+            return input
+        }
+
+        fun testTemplateRule(
+            pattern: String,
+            matchField: NotificationTemplateField,
+            title: String?,
+            text: String?,
+            bigText: String? = null,
+        ): TemplateMatchResult? {
+            val dummyRule = NotificationFormatRule(
+                id = "preview",
+                packageName = "com.preview.app",
+                label = "Preview",
+                pattern = pattern,
+                matchField = matchField,
+                enabled = true,
+            )
+            return matchSingleTemplateRule(
+                rule = dummyRule,
+                title = title,
+                text = text,
+                bigText = bigText,
+                strictSmsMode = false,
+            )
+        }
+
+        private fun compileTemplate(pattern: String): CompiledTemplate? {
+            val normalizedPattern = sanitizeForMatching(pattern)
+            if (normalizedPattern.isEmpty() || !normalizedPattern.contains("{amount}", ignoreCase = true)) {
+                return null
+            }
+
+            val tokens = TEMPLATE_TOKEN_REGEX.findAll(normalizedPattern).toList()
+            val regexBuilder = StringBuilder("^")
+            var cursor = 0
+            var groupIndex = 0
+            var amountGroupIndex: Int? = null
+            var payerGroupIndex: Int? = null
+            var lastLiteral = ""
+
+            for (i in tokens.indices) {
+                val match = tokens[i]
+                val literal = normalizedPattern.substring(cursor, match.range.first)
+                if (literal.isNotEmpty()) {
+                    regexBuilder.append(Regex.escape(literal))
+                    lastLiteral = literal
+                }
+
+                val token = match.value
+                when {
+                    token.equals("{amount}", ignoreCase = true) -> {
+                        if (literal.isEmpty() && lastLiteral.isNotEmpty() && CURRENCY_TAIL_REGEX.containsMatchIn(lastLiteral)) {
+                            regexBuilder.append("""\s*""")
+                        }
+                        if (amountGroupIndex == null) {
+                            groupIndex++
+                            amountGroupIndex = groupIndex
+                            regexBuilder.append("""([0-9][0-9,]*(?:\.[0-9]{1,2})?)""")
+                        } else {
+                            regexBuilder.append("""(?:[0-9][0-9,]*(?:\.[0-9]{1,2})?)""")
+                        }
+                        lastLiteral = ""
+                    }
+                    token.equals("{payer}", ignoreCase = true) -> {
+                        if (payerGroupIndex == null) {
+                            groupIndex++
+                            payerGroupIndex = groupIndex
+                            regexBuilder.append("""(.+?)""")
+                        } else {
+                            regexBuilder.append("""(?:.+?)""")
+                        }
+                        lastLiteral = ""
+                    }
+                    token == "*" -> {
+                        regexBuilder.append(""".*?""")
+                        lastLiteral = ""
+                    }
+                    else -> {
+                        val nextToken = tokens.getOrNull(i + 1)?.value
+                        val nextIsAmount = nextToken != null && nextToken.equals("{amount}", ignoreCase = true)
+                        if (nextIsAmount && CURRENCY_TAIL_REGEX.containsMatchIn(lastLiteral)) {
+                            regexBuilder.append("""\s*""")
+                        } else {
+                            regexBuilder.append("""\s+""")
+                        }
+                    }
+                }
+                cursor = match.range.last + 1
+            }
+
+            if (cursor < normalizedPattern.length) {
+                regexBuilder.append(Regex.escape(normalizedPattern.substring(cursor)))
+            }
+            // Allow optional trailing punctuation/spaces so "Rahul." matches "from {payer}".
+            regexBuilder.append("""[.!\s]*$""")
+
+            val finalAmountGroup = amountGroupIndex ?: return null
+            return try {
+                CompiledTemplate(
+                    regex = Regex(
+                        pattern = regexBuilder.toString(),
+                        options = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+                    ),
+                    amountGroupIndex = finalAmountGroup,
+                    payerGroupIndex = payerGroupIndex,
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        private fun matchSingleTemplateRule(
+            rule: NotificationFormatRule,
+            title: String?,
+            text: String?,
+            bigText: String?,
+            strictSmsMode: Boolean,
+        ): TemplateMatchResult? {
+            val compiled = compileTemplate(rule.pattern) ?: return null
+            val cleanTitle = sanitizeForMatching(title)
+            val cleanBody = sanitizeForMatching(bigText).ifEmpty { sanitizeForMatching(text) }
+            val altBody = sanitizeForMatching(text)
+
+            val candidates = when (rule.matchField) {
+                NotificationTemplateField.TITLE -> listOf(cleanTitle)
+                NotificationTemplateField.TEXT -> listOf(cleanBody, altBody)
+                NotificationTemplateField.COMBINED -> buildList {
+                    val primary = listOf(cleanTitle, cleanBody).filter { it.isNotEmpty() }.joinToString(" ")
+                    if (primary.isNotEmpty()) add(primary)
+                    if (altBody.isNotEmpty() && altBody != cleanBody) {
+                        val secondary = listOf(cleanTitle, altBody).filter { it.isNotEmpty() }.joinToString(" ")
+                        if (secondary.isNotEmpty()) add(secondary)
+                    }
+                    if (cleanBody.isNotEmpty()) add(cleanBody)
+                }
+            }.filter { it.isNotEmpty() }.distinct()
+
+            for (candidate in candidates) {
+                val match = compiled.regex.matchEntire(candidate) ?: continue
+                val rawAmount = match.groupValues.getOrNull(compiled.amountGroupIndex) ?: continue
+                val amountPaise = parseIndianDecimalToPaiseStatic(rawAmount) ?: continue
+
+                val rawPayer = compiled.payerGroupIndex?.let { idx ->
+                    match.groupValues.getOrNull(idx)
+                }
+                val cleanPayer = if (rawPayer != null) {
+                    cleanPayerNameStatic(rawPayer, strictSmsMode = strictSmsMode, fromTemplate = true)
+                } else {
+                    null
+                }
+
+                return TemplateMatchResult(
+                    amountPaise = amountPaise,
+                    payerName = cleanPayer,
+                    ruleId = rule.id,
+                    ruleLabel = rule.label,
+                )
+            }
+            return null
+        }
+
+        private fun parseIndianDecimalToPaiseStatic(rawNumber: String): Long? {
+            val clean = rawNumber.replace(",", "").trim()
+            if (clean.isEmpty()) return null
+            return try {
+                val decimal = BigDecimal(clean).setScale(2, RoundingMode.HALF_UP)
+                val paise = decimal.movePointRight(2).longValueExact()
+                if (paise > 0L) paise else null
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        private fun cleanPayerNameStatic(
+            raw: String,
+            strictSmsMode: Boolean,
+            fromTemplate: Boolean,
+        ): String? {
+            var cleaned = sanitizeForMatching(raw)
+            cleaned = PAREN_UPI_ID_REGEX.replace(cleaned, "")
+            cleaned = cleaned.trim(' ', '.', ',', '-', '–', '—', ':', ';', '!', '"', '\'', '·', '•', '|')
+            if (cleaned.length < 2) return null
+
+            val lower = cleaned.lowercase(Locale.ROOT)
+            if (lower in GENERIC_NON_PAYER_WORDS) return null
+            if (lower.startsWith("rs ") || lower.startsWith("rs.") || lower.startsWith("inr ")) return null
+            if (!fromTemplate && lower.contains("received")) return null
+
+            if (strictSmsMode) {
+                if (cleaned.any { it.isDigit() } || cleaned.contains('@') || cleaned.contains('/') || cleaned.contains('*')) {
+                    return null
+                }
+                if (lower.contains("a/c") || lower.contains("acct") || lower.contains("xx") || lower.contains("info")) {
+                    return null
+                }
+            } else if (cleaned.all { it.isDigit() }) {
+                return null
+            }
+            return cleaned.take(50)
+        }
 
         private fun parseSenderHeader(rawHeader: String?): ParsedSenderHeader? {
-            val trimmed = rawHeader?.trim().orEmpty()
+            val trimmed = sanitizeForMatching(rawHeader)
             if (trimmed.isEmpty()) return null
 
             val compact = PHONE_CHARS_STRIP_REGEX.replace(trimmed, "")
@@ -327,13 +641,11 @@ class PaymentNotificationParser {
             }
 
             val upper = trimmed.uppercase(Locale.ROOT)
-            // Strict uppercase match avoids treating personal hyphenated contacts like "Mr-Rahul" as TRAI headers.
             val traiMatch = TRAI_HEADER_REGEX.matchEntire(trimmed)
             if (traiMatch != null) {
                 val core = traiMatch.groupValues[2]
                 val suffix = traiMatch.groupValues[3].firstOrNull()
                 val hasEnoughLetters = core.count { it.isLetter() } >= 2
-                // Allow Transactional (-T), Service (-S), or legacy suffix-less; block Promotional (-P) & Govt (-G) by default.
                 val autoAllowed = hasEnoughLetters && (suffix == null || suffix == 'T' || suffix == 'S')
                 return ParsedSenderHeader(
                     rawUpper = upper,
@@ -344,7 +656,6 @@ class PaymentNotificationParser {
                 )
             }
 
-            // Bare uppercase header (no prefix/suffix), e.g., HDFCBK, SBIUPI, ICICIB.
             if (BARE_HEADER_REGEX.matches(trimmed) && trimmed.count { it.isLetter() } >= 3) {
                 return ParsedSenderHeader(
                     rawUpper = upper,
@@ -357,7 +668,7 @@ class PaymentNotificationParser {
 
             return ParsedSenderHeader(
                 rawUpper = upper,
-                coreCode = upper.replace(Regex("""\s+"""), " "),
+                coreCode = MULTI_SPACE_REGEX.replace(upper, " "),
                 suffix = null,
                 isAutoBankHeader = false,
                 isBlockedPhoneNumber = false,
@@ -398,10 +709,28 @@ class PaymentNotificationParser {
             return NotificationParseResult.Ignored(IgnoreReason.PACKAGE_NOT_ALLOWED)
         }
 
-        return if (isEnabledSmsPackage(packageName, settings)) {
+        val isSmsPkg = isEnabledSmsPackage(packageName, settings)
+        if (isSmsPkg && !isBankSenderAllowed(title, settings)) {
+            return NotificationParseResult.Ignored(IgnoreReason.PACKAGE_NOT_ALLOWED)
+        }
+
+        // If user added 1+ enabled exact format rules for this app, those rules act as strict matcher.
+        val appRules = settings.enabledFormatRulesFor(packageName)
+        if (appRules.isNotEmpty()) {
+            return parseWithFormatRules(
+                packageName = packageName,
+                rules = appRules,
+                title = title,
+                text = text,
+                bigText = bigText,
+                settings = settings,
+                isSmsPkg = isSmsPkg,
+            )
+        }
+
+        return if (isSmsPkg) {
             parseBankSmsNotification(
                 packageName = packageName,
-                senderTitle = title,
                 text = text,
                 bigText = bigText,
                 settings = settings,
@@ -417,20 +746,70 @@ class PaymentNotificationParser {
         }
     }
 
+    private fun parseWithFormatRules(
+        packageName: String,
+        rules: List<NotificationFormatRule>,
+        title: String?,
+        text: String?,
+        bigText: String?,
+        settings: SoundboxSettings,
+        isSmsPkg: Boolean,
+    ): NotificationParseResult {
+        val cleanTitle = sanitizeForMatching(title)
+        val cleanBody = sanitizeForMatching(bigText).ifEmpty { sanitizeForMatching(text) }
+        if (cleanTitle.isEmpty() && cleanBody.isEmpty()) {
+            return NotificationParseResult.Ignored(IgnoreReason.EMPTY_CONTENT)
+        }
+
+        val combinedNormalized = normalizeText(
+            listOf(cleanTitle, cleanBody).filter { it.isNotEmpty() }.joinToString(" "),
+        )
+        if (matchesCustomIgnoredKeywords(combinedNormalized, settings.customIgnoredKeywords)) {
+            return NotificationParseResult.Ignored(IgnoreReason.CUSTOM_KEYWORD)
+        }
+
+        for (rule in rules) {
+            val matched = matchSingleTemplateRule(
+                rule = rule,
+                title = title,
+                text = text,
+                bigText = bigText,
+                strictSmsMode = isSmsPkg,
+            ) ?: continue
+
+            // Guard against overly broad user templates accidentally speaking debit messages.
+            if (settings.ignoreOutgoingPayments &&
+                isUnexpectedOutgoingPayment(combinedNormalized, rule.pattern)
+            ) {
+                return NotificationParseResult.Ignored(IgnoreReason.OUTGOING_PAYMENT)
+            }
+
+            val minPaise = settings.minimumAmountRupees.coerceAtLeast(0) * 100L
+            if (matched.amountPaise < minPaise) {
+                return NotificationParseResult.Ignored(IgnoreReason.BELOW_MINIMUM_AMOUNT)
+            }
+
+            return NotificationParseResult.Accepted(
+                ParsedPayment(
+                    amountPaise = matched.amountPaise,
+                    sourcePackage = packageName,
+                    payerName = matched.payerName,
+                ),
+            )
+        }
+
+        return NotificationParseResult.Ignored(IgnoreReason.TEMPLATE_NOT_MATCHED)
+    }
+
     private fun parseBankSmsNotification(
         packageName: String,
-        senderTitle: String?,
         text: String?,
         bigText: String?,
         settings: SoundboxSettings,
     ): NotificationParseResult {
-        if (!isBankSenderAllowed(senderTitle, settings)) {
-            return NotificationParseResult.Ignored(IgnoreReason.PACKAGE_NOT_ALLOWED)
-        }
-
         val rawBodyCandidates = listOfNotNull(
-            bigText?.trim()?.takeIf { it.isNotEmpty() },
-            text?.trim()?.takeIf { it.isNotEmpty() },
+            sanitizeForMatching(bigText).takeIf { it.isNotEmpty() },
+            sanitizeForMatching(text).takeIf { it.isNotEmpty() },
         )
         if (rawBodyCandidates.isEmpty()) {
             return NotificationParseResult.Ignored(IgnoreReason.EMPTY_CONTENT)
@@ -439,27 +818,22 @@ class PaymentNotificationParser {
         val strippedCandidates = rawBodyCandidates.map { stripBalanceClauses(it) }
         val normalizedBody = normalizeText(strippedCandidates.first())
 
-        // 1. User custom ignored keywords
         if (matchesCustomIgnoredKeywords(normalizedBody, settings.customIgnoredKeywords)) {
             return NotificationParseResult.Ignored(IgnoreReason.CUSTOM_KEYWORD)
         }
 
-        // 2. Always reject OTPs, promo offers, loan reminders, failures, refunds, cashback
         if (SMS_ALWAYS_IGNORED_PATTERNS.any { normalizedBody.contains(it) }) {
             return NotificationParseResult.Ignored(IgnoreReason.IGNORED_WALLET_OR_BALANCE)
         }
 
-        // 3. Reject debits / withdrawals / outgoing transfers
         if (isOutgoingPayment(normalizedBody)) {
             return NotificationParseResult.Ignored(IgnoreReason.OUTGOING_PAYMENT)
         }
 
-        // 4. Always require explicit bank credit verb
         if (BANK_SMS_INCOMING_PATTERNS.none { normalizedBody.contains(it) }) {
             return NotificationParseResult.Ignored(IgnoreReason.MISSING_INCOMING_KEYWORD)
         }
 
-        // 5. Extract amount prioritizing credit-verb proximity (Avl Bal already stripped)
         val amountPaise = extractAmountPaise(strippedCandidates)
             ?: return NotificationParseResult.Ignored(IgnoreReason.NO_AMOUNT_FOUND)
 
@@ -468,7 +842,6 @@ class PaymentNotificationParser {
             return NotificationParseResult.Ignored(IgnoreReason.BELOW_MINIMUM_AMOUNT)
         }
 
-        // Avoid announcing masked account numbers or sender headers as payer names.
         val payerName = extractPayerName(
             title = null,
             text = strippedCandidates.getOrNull(1),
@@ -492,9 +865,13 @@ class PaymentNotificationParser {
         bigText: String?,
         settings: SoundboxSettings,
     ): NotificationParseResult {
+        val cleanTitle = sanitizeForMatching(title)
+        val cleanBig = sanitizeForMatching(bigText)
+        val cleanText = sanitizeForMatching(text)
+
         val combinedParts = listOfNotNull(
-            title?.trim()?.takeIf { it.isNotEmpty() },
-            bigText?.trim()?.takeIf { it.isNotEmpty() } ?: text?.trim()?.takeIf { it.isNotEmpty() },
+            cleanTitle.takeIf { it.isNotEmpty() },
+            cleanBig.ifEmpty { cleanText }.takeIf { it.isNotEmpty() },
         )
 
         if (combinedParts.isEmpty()) {
@@ -506,26 +883,22 @@ class PaymentNotificationParser {
         val strippedCombined = stripBalanceClauses(combined)
         val normalized = normalizeText(strippedCombined)
 
-        // 1. User custom ignored keywords (always enforced when provided)
         if (matchesCustomIgnoredKeywords(normalizedRaw, settings.customIgnoredKeywords)) {
             return NotificationParseResult.Ignored(IgnoreReason.CUSTOM_KEYWORD)
         }
 
-        // 2. Ignore wallet credited, cashback, requests, failures, OTPs (trailing balance line already stripped)
         if (settings.ignoreBalanceAndWallet) {
             if (WALLET_AND_BALANCE_PATTERNS.any { normalized.contains(it) }) {
                 return NotificationParseResult.Ignored(IgnoreReason.IGNORED_WALLET_OR_BALANCE)
             }
         }
 
-        // 3. Reject outgoing payments (debited, paid to, you sent, etc.)
         if (settings.ignoreOutgoingPayments) {
             if (isOutgoingPayment(normalized)) {
                 return NotificationParseResult.Ignored(IgnoreReason.OUTGOING_PAYMENT)
             }
         }
 
-        // 4. Require positive incoming payment phrases
         val hasIncomingPhrase = INCOMING_PAYMENT_PATTERNS.any { normalized.contains(it) } ||
             containsReceivedWithAmount(normalized)
 
@@ -533,9 +906,8 @@ class PaymentNotificationParser {
             return NotificationParseResult.Ignored(IgnoreReason.MISSING_INCOMING_KEYWORD)
         }
 
-        // 5. Extract amount cleanly in integer paise from balance-stripped candidates
-        val amountCandidates = listOfNotNull(bigText, text, title)
-            .map { stripBalanceClauses(it.trim()) }
+        val amountCandidates = listOf(cleanBig, cleanText, cleanTitle)
+            .map { stripBalanceClauses(it) }
             .filter { it.isNotEmpty() }
 
         val amountPaise = extractAmountPaise(amountCandidates)
@@ -550,11 +922,10 @@ class PaymentNotificationParser {
             return NotificationParseResult.Ignored(IgnoreReason.BELOW_MINIMUM_AMOUNT)
         }
 
-        // 6. Extract optional payer name (in-memory only for live speech if enabled)
         val payerName = extractPayerName(
-            title = title,
-            text = text,
-            bigText = bigText,
+            title = cleanTitle.ifEmpty { null },
+            text = cleanText.ifEmpty { null },
+            bigText = cleanBig.ifEmpty { null },
             strictSmsMode = false,
         )
 
@@ -576,7 +947,6 @@ class PaymentNotificationParser {
             ruleCode == parsed.coreCode || ruleCode == parsed.rawUpper
         }
 
-        // Explicit user rule always wins (allows muting a sender even in All Bank Headers mode).
         if (matchedRule != null) {
             return matchedRule.enabled
         }
@@ -602,58 +972,71 @@ class PaymentNotificationParser {
         bigText: String?,
         strictSmsMode: Boolean,
     ): String? {
-        val candidates = listOfNotNull(bigText, text, title)
-            .map { it.trim() }
+        val bodyCandidates = listOfNotNull(bigText, text, title)
+            .map { sanitizeForMatching(it) }
             .filter { it.isNotEmpty() }
 
-        for (candidate in candidates) {
+        for (candidate in bodyCandidates) {
             PAYER_FROM_REGEX.find(candidate)?.groupValues?.getOrNull(1)?.let { raw ->
-                cleanPayerName(raw, strictSmsMode)?.let { return it }
+                cleanPayerNameStatic(raw, strictSmsMode, fromTemplate = false)?.let { return it }
             }
             if (!strictSmsMode) {
                 PAYER_SENT_YOU_REGEX.find(candidate)?.groupValues?.getOrNull(1)?.let { raw ->
-                    cleanPayerName(raw, strictSmsMode = false)?.let { return it }
+                    cleanPayerNameStatic(raw, strictSmsMode = false, fromTemplate = false)?.let { return it }
+                }
+                PAYER_HINDI_FROM_REGEX.find(candidate)?.groupValues?.getOrNull(1)?.let { raw ->
+                    cleanPayerNameStatic(raw, strictSmsMode = false, fromTemplate = false)?.let { return it }
                 }
             }
         }
 
         if (!strictSmsMode) {
-            val cleanTitle = title?.trim()
-            if (!cleanTitle.isNullOrEmpty() &&
-                !cleanTitle.any { it.isDigit() } &&
-                !cleanTitle.contains("₹")
-            ) {
-                cleanPayerName(cleanTitle, strictSmsMode = false)?.let { return it }
+            val cleanTitle = sanitizeForMatching(title)
+            if (cleanTitle.isNotEmpty()) {
+                val segments = TITLE_SEGMENT_SPLIT_REGEX.split(cleanTitle)
+                for (segment in segments) {
+                    if (!segment.any { it.isDigit() } && !segment.contains("₹")) {
+                        cleanPayerNameStatic(segment, strictSmsMode = false, fromTemplate = false)
+                            ?.let { return it }
+                    }
+                }
             }
         }
 
         return null
     }
 
-    private fun cleanPayerName(raw: String, strictSmsMode: Boolean): String? {
-        val cleaned = raw
-            .replace(Regex("""\s+"""), " ")
-            .trim(' ', '.', ',', '-', ':', '!', '"', '\'')
-        if (cleaned.length < 2) return null
-        val lower = cleaned.lowercase(Locale.ROOT)
-        if (lower in GENERIC_NON_PAYER_WORDS) return null
-        if (lower.startsWith("rs") || lower.startsWith("inr") || lower.contains("received")) return null
-        if (strictSmsMode) {
-            if (cleaned.any { it.isDigit() } || cleaned.contains('@') || cleaned.contains('/') || cleaned.contains('*')) {
-                return null
-            }
-            if (lower.contains("a/c") || lower.contains("acct") || lower.contains("xx") || lower.contains("info")) {
-                return null
-            }
+    private fun isUnexpectedOutgoingPayment(
+        normalizedText: String,
+        templatePattern: String,
+    ): Boolean {
+        val withoutIncomingPhrases = stripIncomingPhrases(normalizedText)
+        val normalizedTemplate = normalizeText(templatePattern)
+
+        if (OUTGOING_PAYMENT_OF_REGEX.containsMatchIn(withoutIncomingPhrases) &&
+            !normalizedTemplate.contains("payment of")
+        ) {
+            return true
         }
-        return cleaned
+
+        return OUTGOING_PAYMENT_PATTERNS.any { pattern ->
+            withoutIncomingPhrases.contains(pattern) && !normalizedTemplate.contains(pattern)
+        }
     }
 
     private fun isOutgoingPayment(normalized: String): Boolean {
-        // Explicit incoming phrasing must not trigger outgoing keywords.
-        val withoutIncomingPhrases = normalized
+        val withoutIncomingPhrases = stripIncomingPhrases(normalized)
+        if (OUTGOING_PAYMENT_OF_REGEX.containsMatchIn(withoutIncomingPhrases)) {
+            return true
+        }
+        return OUTGOING_PAYMENT_PATTERNS.any { withoutIncomingPhrases.contains(it) }
+    }
+
+    private fun stripIncomingPhrases(normalized: String): String {
+        return normalized
             .replace("has sent you", " ")
             .replace("sent you", " ")
+            .replace("has paid you", " ")
             .replace("paid you", " ")
             .replace("paid to your", " ")
             .replace("sent to your", " ")
@@ -661,11 +1044,6 @@ class PaymentNotificationParser {
             .replace("credited to your", " ")
             .replace("deposited in your", " ")
             .replace("deposited into your", " ")
-
-        if (OUTGOING_PAYMENT_OF_REGEX.containsMatchIn(withoutIncomingPhrases)) {
-            return true
-        }
-        return OUTGOING_PAYMENT_PATTERNS.any { withoutIncomingPhrases.contains(it) }
     }
 
     private fun containsReceivedWithAmount(normalized: String): Boolean {
@@ -674,43 +1052,27 @@ class PaymentNotificationParser {
     }
 
     private fun extractAmountPaise(candidates: List<String>): Long? {
-        // Pass 1: Amounts directly adjacent to credit/receive verbs.
         for (candidate in candidates) {
             AMOUNT_BEFORE_CREDIT_REGEX.find(candidate)?.let { match ->
-                parseIndianDecimalToPaise(match.groupValues[1])?.let { return it }
+                parseIndianDecimalToPaiseStatic(match.groupValues[1])?.let { return it }
             }
             AMOUNT_AFTER_CREDIT_REGEX.find(candidate)?.let { match ->
-                parseIndianDecimalToPaise(match.groupValues[1])?.let { return it }
+                parseIndianDecimalToPaiseStatic(match.groupValues[1])?.let { return it }
             }
         }
-        // Pass 2: Standard prefix/suffix currency patterns on balance-stripped text.
         for (candidate in candidates) {
             CURRENCY_PREFIX_REGEX.find(candidate)?.let { match ->
-                parseIndianDecimalToPaise(match.groupValues[1])?.let { return it }
+                parseIndianDecimalToPaiseStatic(match.groupValues[1])?.let { return it }
             }
             CURRENCY_SUFFIX_REGEX.find(candidate)?.let { match ->
-                parseIndianDecimalToPaise(match.groupValues[1])?.let { return it }
+                parseIndianDecimalToPaiseStatic(match.groupValues[1])?.let { return it }
             }
         }
         return null
     }
 
-    private fun parseIndianDecimalToPaise(rawNumber: String): Long? {
-        val clean = rawNumber.replace(",", "").trim()
-        if (clean.isEmpty()) return null
-        return try {
-            val decimal = BigDecimal(clean).setScale(2, RoundingMode.HALF_UP)
-            val paise = decimal.movePointRight(2).longValueExact()
-            if (paise > 0L) paise else null
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     private fun normalizeText(value: String): String {
-        return value
+        return sanitizeForMatching(value)
             .lowercase(Locale.ROOT)
-            .replace(Regex("""\s+"""), " ")
-            .trim()
     }
 }
