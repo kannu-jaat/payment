@@ -16,6 +16,18 @@ enum class SoundboxLanguage(
     }
 }
 
+enum class CustomEndMessageMode(val storageKey: String) {
+    TTS("tts"),
+    AUDIO("audio"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): CustomEndMessageMode {
+            return entries.firstOrNull { it.storageKey == key } ?: TTS
+        }
+    }
+}
+
 enum class UpiAppOption(
     val packageName: String,
     val displayName: String,
@@ -69,6 +81,22 @@ data class CustomBankSenderEntry(
     val enabled: Boolean = true,
 )
 
+data class NotificationFormatTemplate(
+    val id: String,
+    val packageName: String,
+    val label: String = "",
+    val titlePattern: String = "",
+    val bodyPattern: String,
+    val enabled: Boolean = true,
+)
+
+data class CapturedNotificationSample(
+    val packageName: String,
+    val title: String,
+    val text: String,
+    val timestamp: Long,
+)
+
 data class SoundboxSettings(
     val isServiceActive: Boolean = true,
     val voiceEnabled: Boolean = true,
@@ -76,9 +104,15 @@ data class SoundboxSettings(
     val speechSpeed: Float = 0.95f,
     val volume: Float = 1.0f,
     val playChimeBeforeSpeech: Boolean = true,
+    val useCustomChimeAudio: Boolean = false,
+    val customChimeAudioPath: String = "",
+    val customChimeAudioName: String = "",
     val announcePayerName: Boolean = false,
     val customMessageEnabled: Boolean = false,
+    val customMessageMode: CustomEndMessageMode = CustomEndMessageMode.TTS,
     val customMessageText: String = "",
+    val customEndAudioPath: String = "",
+    val customEndAudioName: String = "",
     val duplicateFilterEnabled: Boolean = true,
     val duplicateWindowSeconds: Int = 15,
     // Existing PhonePe flags kept intact for compatibility
@@ -96,6 +130,9 @@ data class SoundboxSettings(
     val detectAmazonPay: Boolean = false,
     // Manually added payment or SMS apps
     val customApps: List<CustomAppEntry> = emptyList(),
+    // Per-app notification format templates & strict-only package set
+    val formatTemplates: List<NotificationFormatTemplate> = emptyList(),
+    val templateOnlyPackages: Set<String> = emptySet(),
     // Bank SMS via SMS app notifications (no SMS runtime permission required)
     val detectBankSms: Boolean = false,
     val detectGoogleMessages: Boolean = true,
