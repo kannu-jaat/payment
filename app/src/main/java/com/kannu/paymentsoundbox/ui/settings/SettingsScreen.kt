@@ -35,8 +35,10 @@ import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -57,6 +59,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,18 +69,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kannu.paymentsoundbox.R
 import com.kannu.paymentsoundbox.domain.formatter.AmountFormatter
+import com.kannu.paymentsoundbox.domain.model.ChimeMode
 import com.kannu.paymentsoundbox.domain.model.CustomAppEntry
 import com.kannu.paymentsoundbox.domain.model.CustomBankSenderEntry
+import com.kannu.paymentsoundbox.domain.model.CustomEndMessageMode
+import com.kannu.paymentsoundbox.domain.model.NotificationFormatRule
+import com.kannu.paymentsoundbox.domain.model.NotificationTemplateField
 import com.kannu.paymentsoundbox.domain.model.SmsAppOption
 import com.kannu.paymentsoundbox.domain.model.SoundboxLanguage
 import com.kannu.paymentsoundbox.domain.model.TtsVoiceStatus
 import com.kannu.paymentsoundbox.domain.model.UpiAppOption
+import com.kannu.paymentsoundbox.domain.parser.PaymentNotificationParser
 import com.kannu.paymentsoundbox.ui.SoundboxUiState
 import com.kannu.paymentsoundbox.ui.components.ClearHistoryConfirmDialog
 import com.kannu.paymentsoundbox.ui.components.SectionHeader
@@ -95,6 +104,7 @@ import com.kannu.paymentsoundbox.ui.theme.SurfaceBorder
 import com.kannu.paymentsoundbox.ui.theme.SurfaceMuted
 import com.kannu.paymentsoundbox.ui.theme.TextSecondary
 import com.kannu.paymentsoundbox.ui.theme.TextTertiary
+import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -162,12 +172,36 @@ fun SettingsScreen(
     onCustomBankSenderEnabledChange: (String, Boolean) -> Unit = { _, _ -> },
     onRemoveCustomBankSender: (String) -> Unit = {},
     onClearRecentDiscovery: () -> Unit = {},
+    onChimeModeChange: (ChimeMode) -> Unit = { mode ->
+        onPlayChimeChange(mode != ChimeMode.OFF)
+    },
+    onPickCustomChimeAudio: () -> Unit = {},
+    onPreviewCustomChime: () -> Unit = {},
+    onRemoveCustomChimeAudio: () -> Unit = {},
+    onCustomEndMessageModeChange: (CustomEndMessageMode) -> Unit = {},
+    onPickCustomEndAudio: () -> Unit = {},
+    onPreviewCustomEndAudio: () -> Unit = {},
+    onRemoveCustomEndAudio: () -> Unit = {},
+    onSaveFormatRule: (
+        id: String?,
+        rawPackageOrPlayUrl: String,
+        label: String,
+        pattern: String,
+        matchField: NotificationTemplateField,
+        enabled: Boolean,
+    ) -> Boolean = { _, _, _, _, _, _ -> false },
+    onToggleFormatRule: (String, Boolean) -> Unit = { _, _ -> },
+    onRemoveFormatRule: (String) -> Unit = {},
+    onStartSampleCapture: (String) -> Boolean = { false },
+    onStopSampleCapture: () -> Unit = {},
+    onClearCapturedSample: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showClearDialog by remember { mutableStateOf(false) }
     var vivoExpanded by remember { mutableStateOf(true) }
     var moreUpiExpanded by remember { mutableStateOf(false) }
     var showAddPaymentAppForm by remember { mutableStateOf(false) }
+    var showFormatRuleForm by remember { mutableStateOf(false) }
     var showAddSmsAppForm by remember { mutableStateOf(false) }
     var showAddBankForm by remember { mutableStateOf(false) }
 
@@ -182,6 +216,18 @@ fun SettingsScreen(
     var customAppNameDraft by remember { mutableStateOf("") }
     var customAppPkgDraft by remember { mutableStateOf("") }
     var customAppError by remember { mutableStateOf<String?>(null) }
+
+    // Format rule editor state
+    var editingRuleId by remember { mutableStateOf<String?>(null) }
+    var editingRuleEnabled by remember { mutableStateOf(true) }
+    var ruleLabelDraft by remember { mutableStateOf("") }
+    var rulePkgDraft by remember { mutableStateOf("") }
+    var rulePatternDraft by remember { mutableStateOf("") }
+    var ruleFieldDraft by remember { mutableStateOf(NotificationTemplateField.COMBINED) }
+    var ruleError by remember { mutableStateOf<String?>(null) }
+    var testSampleTitleDraft by remember { mutableStateOf("") }
+    var testSampleTextDraft by remember { mutableStateOf("") }
+    var captureSecondsLeft by remember { mutableStateOf(0) }
 
     // Manual SMS app input state
     var customSmsAppNameDraft by remember { mutableStateOf("") }
@@ -213,6 +259,76 @@ fun SettingsScreen(
     }
     val enabledMoreUpiCount = MORE_UPI_APPS.count { state.settings.isUpiAppEnabled(it) }
 
+    // Quick-pick chips for adding exact format rules (custom apps first, then enabled built-in apps).
+    val formatRuleQuickApps = remember(state.settings) {
+        val seen = LinkedHashSet<String>()
+        buildList {
+            state.settings.customApps.filterNot { it.isSmsApp }.forEach { entry ->
+                if (seen.add(entry.packageName)) add(entry.displayName to entry.packageName)
+            }
+            UpiAppOption.entries.filter { state.settings.isUpiAppEnabled(it) }.forEach { opt ->
+                if (seen.add(opt.packageName)) add(opt.displayName to opt.packageName)
+            }
+            if (state.settings.detectBankSms) {
+                SmsAppOption.entries.filter { state.settings.isSmsAppEnabled(it) }.forEach { opt ->
+                    if (seen.add(opt.packageName)) add(opt.displayName to opt.packageName)
+                }
+                state.settings.customApps.filter { it.isSmsApp }.forEach { entry ->
+                    if (seen.add(entry.packageName)) add(entry.displayName to entry.packageName)
+                }
+            }
+        }
+    }
+
+    // Countdown timer for active 60-second RAM-only sample capture.
+    LaunchedEffect(state.capturingPackage, state.captureExpiresAtMillis) {
+        if (state.capturingPackage == null || state.captureExpiresAtMillis <= 0L) {
+            captureSecondsLeft = 0
+            return@LaunchedEffect
+        }
+        while (true) {
+            val remainingMs = state.captureExpiresAtMillis - System.currentTimeMillis()
+            if (remainingMs <= 0L) {
+                captureSecondsLeft = 0
+                onStopSampleCapture()
+                break
+            }
+            captureSecondsLeft = ((remainingMs + 999L) / 1000L).toInt()
+            delay(1000L)
+        }
+    }
+
+    // Surface captured sample right inside the template editor.
+    LaunchedEffect(state.capturedSample?.capturedAtMillis) {
+        val sample = state.capturedSample ?: return@LaunchedEffect
+        showFormatRuleForm = true
+        if (rulePkgDraft.isBlank()) {
+            rulePkgDraft = sample.packageName
+        }
+        testSampleTitleDraft = sample.title
+        testSampleTextDraft = sample.text
+    }
+
+    val liveTemplateMatch = remember(
+        rulePatternDraft,
+        ruleFieldDraft,
+        testSampleTitleDraft,
+        testSampleTextDraft,
+    ) {
+        if (rulePatternDraft.isBlank() ||
+            (testSampleTitleDraft.isBlank() && testSampleTextDraft.isBlank())
+        ) {
+            null
+        } else {
+            PaymentNotificationParser.testTemplateRule(
+                pattern = rulePatternDraft,
+                matchField = ruleFieldDraft,
+                title = testSampleTitleDraft,
+                text = testSampleTextDraft,
+            )
+        }
+    }
+
     if (showClearDialog) {
         ClearHistoryConfirmDialog(
             onConfirm = {
@@ -242,7 +358,7 @@ fun SettingsScreen(
                 )
             }
 
-            // 1. Voice & Language
+            // 1. Voice, Start Chime & Custom End Message
             item {
                 SectionHeader(
                     title = stringResource(R.string.section_voice),
@@ -321,13 +437,54 @@ fun SettingsScreen(
 
                     SettingsDivider()
 
-                    ToggleSettingRow(
-                        title = stringResource(R.string.setting_chime),
-                        subtitle = stringResource(R.string.setting_chime_desc),
-                        checked = state.settings.playChimeBeforeSpeech,
-                        onCheckedChange = onPlayChimeChange,
-                        testTag = "chime_switch",
-                    )
+                    // Start Chime Selector (Default Beep / Custom Audio / Off)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column {
+                            Text(
+                                text = "Start Chime Sound",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Short alert sound played before each payment announcement.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ChimeMode.entries.forEach { mode ->
+                                val selected = state.settings.chimeMode == mode
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onChimeModeChange(mode) },
+                                    label = { Text(mode.displayLabel) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = EmeraldContainer,
+                                        selectedLabelColor = EmeraldOnContainer,
+                                    ),
+                                    modifier = Modifier.testTag("chime_mode_${mode.code}"),
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(visible = state.settings.chimeMode == ChimeMode.CUSTOM_AUDIO) {
+                            AudioClipControlCard(
+                                label = "Custom Chime File",
+                                fileDisplayName = state.settings.customChimeDisplayName,
+                                helperText = "MP3, WAV, OGG, M4A • Max 1 MB • Falls back to default beep if missing.",
+                                uploadButtonTag = "upload_chime_audio_button",
+                                previewButtonTag = "preview_chime_audio_button",
+                                onUpload = onPickCustomChimeAudio,
+                                onPreview = onPreviewCustomChime,
+                                onRemove = onRemoveCustomChimeAudio,
+                            )
+                        }
+                    }
 
                     SettingsDivider()
 
@@ -341,9 +498,10 @@ fun SettingsScreen(
 
                     SettingsDivider()
 
+                    // Custom End Message (Text TTS / Audio / Both)
                     ToggleSettingRow(
                         title = "Custom End Message",
-                        subtitle = "Speak a custom message at the end of every announcement.",
+                        subtitle = "Play text speech, an uploaded audio clip, or both after the received amount.",
                         checked = state.settings.customMessageEnabled,
                         onCheckedChange = onCustomMessageEnabledChange,
                         testTag = "custom_message_switch",
@@ -352,28 +510,70 @@ fun SettingsScreen(
                     AnimatedVisibility(visible = state.settings.customMessageEnabled) {
                         Column(
                             modifier = Modifier.padding(top = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            OutlinedTextField(
-                                value = customMessageDraft,
-                                onValueChange = { updated ->
-                                    customMessageDraft = updated
-                                    onCustomMessageTextChange(updated)
-                                },
-                                placeholder = {
-                                    Text("e.g. धन्यवाद / Thank you for visiting")
-                                },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("custom_message_input"),
-                            )
-                            Text(
-                                text = "Spoken right after the received amount.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextTertiary,
-                            )
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CustomEndMessageMode.entries.forEach { mode ->
+                                    val selected = state.settings.customEndMessageMode == mode
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { onCustomEndMessageModeChange(mode) },
+                                        label = { Text(mode.displayLabel) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = EmeraldContainer,
+                                            selectedLabelColor = EmeraldOnContainer,
+                                        ),
+                                        modifier = Modifier.testTag("end_mode_${mode.code}"),
+                                    )
+                                }
+                            }
+
+                            if (state.settings.customEndMessageMode == CustomEndMessageMode.TEXT ||
+                                state.settings.customEndMessageMode == CustomEndMessageMode.BOTH
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    OutlinedTextField(
+                                        value = customMessageDraft,
+                                        onValueChange = { updated ->
+                                            customMessageDraft = updated
+                                            onCustomMessageTextChange(updated)
+                                        },
+                                        placeholder = {
+                                            Text("e.g. धन्यवाद / Thank you for visiting")
+                                        },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("custom_message_input"),
+                                    )
+                                    Text(
+                                        text = "Spoken by TTS right after the received amount.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextTertiary,
+                                    )
+                                }
+                            }
+
+                            if (state.settings.customEndMessageMode == CustomEndMessageMode.AUDIO ||
+                                state.settings.customEndMessageMode == CustomEndMessageMode.BOTH
+                            ) {
+                                AudioClipControlCard(
+                                    label = "Custom End Audio Clip",
+                                    fileDisplayName = state.settings.customEndAudioDisplayName,
+                                    helperText = "MP3, WAV, OGG, M4A • Max 2 MB • Plays right after speech.",
+                                    uploadButtonTag = "upload_end_audio_button",
+                                    previewButtonTag = "preview_end_audio_button",
+                                    onUpload = onPickCustomEndAudio,
+                                    onPreview = onPreviewCustomEndAudio,
+                                    onRemove = onRemoveCustomEndAudio,
+                                )
+                            }
                         }
                     }
 
@@ -412,7 +612,11 @@ fun SettingsScreen(
                         } else {
                             null
                         }
-                        val sampleCustom = if (state.settings.customMessageEnabled) {
+                        val sampleCustomText = if (
+                            state.settings.customMessageEnabled &&
+                            (state.settings.customEndMessageMode == CustomEndMessageMode.TEXT ||
+                                state.settings.customEndMessageMode == CustomEndMessageMode.BOTH)
+                        ) {
                             state.settings.customMessageText
                         } else {
                             null
@@ -421,13 +625,24 @@ fun SettingsScreen(
                             amountPaise = 5000L,
                             language = state.settings.language,
                             payerName = samplePayer,
-                            customMessage = sampleCustom,
+                            customMessage = sampleCustomText,
                         )
                         Text(
                             text = "Sample: \"$samplePreview\"",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
+                        if (state.settings.customMessageEnabled &&
+                            (state.settings.customEndMessageMode == CustomEndMessageMode.AUDIO ||
+                                state.settings.customEndMessageMode == CustomEndMessageMode.BOTH) &&
+                            !state.settings.customEndAudioDisplayName.isNullOrBlank()
+                        ) {
+                            Text(
+                                text = "+ Audio clip: ${state.settings.customEndAudioDisplayName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = EmeraldPrimary,
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -648,7 +863,7 @@ fun SettingsScreen(
                                 value = customAppNameDraft,
                                 onValueChange = { customAppNameDraft = it },
                                 label = { Text("App Name (optional)") },
-                                placeholder = { Text("e.g. Navi, super.money, Slice") },
+                                placeholder = { Text("e.g. WhatsApp Pay, Navi, Slice") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth(),
@@ -660,7 +875,7 @@ fun SettingsScreen(
                                     customAppError = null
                                 },
                                 label = { Text("Package Name or Play Store Link") },
-                                placeholder = { Text("e.g. com.naviapp or play.google.com/...") },
+                                placeholder = { Text("e.g. com.whatsapp or play.google.com/...") },
                                 singleLine = true,
                                 isError = customAppError != null,
                                 shape = RoundedCornerShape(12.dp),
@@ -707,6 +922,459 @@ fun SettingsScreen(
                                     .testTag("add_custom_app_button"),
                             ) {
                                 Text("Add Payment App")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2A. Exact Notification Format Rules (Per-app templates)
+            item {
+                WhiteCard {
+                    Text(
+                        text = "Exact Format Rules (Templates)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Set exact message templates per app (ideal for WhatsApp Pay & accurate payer names). Non-matching debit or chat alerts are skipped automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                    )
+
+                    if (state.settings.notificationFormatRules.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        state.settings.notificationFormatRules.forEachIndexed { index, rule ->
+                            if (index > 0) SettingsDivider()
+                            FormatRuleRow(
+                                rule = rule,
+                                onToggle = { enabled -> onToggleFormatRule(rule.id, enabled) },
+                                onEdit = {
+                                    editingRuleId = rule.id
+                                    editingRuleEnabled = rule.enabled
+                                    ruleLabelDraft = rule.label
+                                    rulePkgDraft = rule.packageName
+                                    rulePatternDraft = rule.pattern
+                                    ruleFieldDraft = rule.matchField
+                                    ruleError = null
+                                    showFormatRuleForm = true
+                                },
+                                onRemove = {
+                                    if (editingRuleId == rule.id) {
+                                        editingRuleId = null
+                                        editingRuleEnabled = true
+                                    }
+                                    onRemoveFormatRule(rule.id)
+                                },
+                            )
+                        }
+                    }
+
+                    SettingsDivider()
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showFormatRuleForm = !showFormatRuleForm }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (editingRuleId != null) Icons.Rounded.Edit else Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = EmeraldPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = if (editingRuleId != null) "Edit Format Rule" else "Add Exact Format Rule",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = EmeraldPrimary,
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showFormatRuleForm) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = EmeraldPrimary,
+                        )
+                    }
+
+                    AnimatedVisibility(visible = showFormatRuleForm) {
+                        Column(
+                            modifier = Modifier.padding(top = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (formatRuleQuickApps.isNotEmpty()) {
+                                Text(
+                                    text = "Select App",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    formatRuleQuickApps.forEach { (displayName, pkg) ->
+                                        val selected = rulePkgDraft.trim() == pkg
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = {
+                                                rulePkgDraft = pkg
+                                                if (ruleLabelDraft.isBlank()) {
+                                                    ruleLabelDraft = "$displayName Incoming"
+                                                }
+                                                ruleError = null
+                                            },
+                                            label = { Text(displayName) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = EmeraldContainer,
+                                                selectedLabelColor = EmeraldOnContainer,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = rulePkgDraft,
+                                onValueChange = {
+                                    rulePkgDraft = it
+                                    ruleError = null
+                                },
+                                label = { Text("App Package Name") },
+                                placeholder = { Text("e.g. com.whatsapp or com.phonepe.app") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("format_rule_pkg_input"),
+                            )
+
+                            // 60-sec RAM-only Sample Capture Controls
+                            if (state.capturingPackage != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = AmberContainer,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text(
+                                                text = "Listening for payment (${captureSecondsLeft}s left)",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = AmberWarning,
+                                            )
+                                            Text(
+                                                text = "Waiting for an alert with ₹ / Rs / INR from ${state.capturingPackage} (RAM only).",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = AmberWarning,
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = onStopSampleCapture,
+                                            modifier = Modifier.height(40.dp),
+                                        ) {
+                                            Text("Stop")
+                                        }
+                                    }
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = {
+                                        val started = onStartSampleCapture(rulePkgDraft)
+                                        if (!started) {
+                                            ruleError = "Enter or select a valid app package name before capturing."
+                                        } else {
+                                            ruleError = null
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .testTag("capture_sample_button"),
+                                ) {
+                                    Text("Capture Sample Notification (60s)")
+                                }
+                            }
+
+                            state.capturedSample?.let { sample ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = EmeraldContainer.copy(alpha = 0.65f),
+                                    border = BorderStroke(1.dp, EmeraldPrimary.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = "Captured Sample (${sample.packageName})",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = EmeraldOnContainer,
+                                        )
+                                        if (sample.title.isNotBlank()) {
+                                            Text(
+                                                text = "Title: ${sample.title}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                        if (sample.text.isNotBlank()) {
+                                            Text(
+                                                text = "Text: ${sample.text}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                onClick = {
+                                                    val (suggestedPattern, suggestedField) =
+                                                        PaymentNotificationParser.suggestTemplateFromSample(
+                                                            title = sample.title,
+                                                            text = sample.text,
+                                                        )
+                                                    rulePkgDraft = sample.packageName
+                                                    rulePatternDraft = suggestedPattern
+                                                    ruleFieldDraft = suggestedField
+                                                    if (ruleLabelDraft.isBlank()) {
+                                                        ruleLabelDraft = "${suggestDisplayName(sample.packageName)} Incoming"
+                                                    }
+                                                    testSampleTitleDraft = sample.title
+                                                    testSampleTextDraft = sample.text
+                                                    ruleError = null
+                                                    onClearCapturedSample()
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = EmeraldPrimary,
+                                                    contentColor = PureWhite,
+                                                ),
+                                                modifier = Modifier.height(40.dp),
+                                            ) {
+                                                Text("Use as Template")
+                                            }
+                                            TextButton(
+                                                onClick = onClearCapturedSample,
+                                                modifier = Modifier.height(40.dp),
+                                            ) {
+                                                Text("Dismiss")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = ruleLabelDraft,
+                                onValueChange = { ruleLabelDraft = it },
+                                label = { Text("Rule Name (optional)") },
+                                placeholder = { Text("e.g. WhatsApp Pay Received") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            Text(
+                                text = "Match Against",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                NotificationTemplateField.entries.forEach { field ->
+                                    FilterChip(
+                                        selected = ruleFieldDraft == field,
+                                        onClick = { ruleFieldDraft = field },
+                                        label = { Text(field.displayLabel) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = EmeraldContainer,
+                                            selectedLabelColor = EmeraldOnContainer,
+                                        ),
+                                    )
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = rulePatternDraft,
+                                onValueChange = {
+                                    rulePatternDraft = it
+                                    ruleError = null
+                                },
+                                label = { Text("Template Pattern") },
+                                placeholder = { Text("e.g. {payer} sent you ₹{amount}") },
+                                minLines = 2,
+                                maxLines = 4,
+                                isError = ruleError != null,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("format_rule_pattern_input"),
+                            )
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf("{amount}", "{payer}", "*").forEach { token ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = {
+                                            rulePatternDraft = if (rulePatternDraft.isEmpty() || rulePatternDraft.endsWith(" ")) {
+                                                "$rulePatternDraft$token"
+                                            } else {
+                                                "$rulePatternDraft $token"
+                                            }
+                                            ruleError = null
+                                        },
+                                        label = { Text("+ $token") },
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "{amount} is required, {payer} extracts exact sender name, and * skips extra words. Avoid placing * right after {payer}.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextTertiary,
+                            )
+
+                            // Inline live tester
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = SurfaceMuted,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "Quick Test Template (Optional)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    OutlinedTextField(
+                                        value = testSampleTitleDraft,
+                                        onValueChange = { testSampleTitleDraft = it },
+                                        label = { Text("Sample Title") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    OutlinedTextField(
+                                        value = testSampleTextDraft,
+                                        onValueChange = { testSampleTextDraft = it },
+                                        label = { Text("Sample Text") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    if (rulePatternDraft.isNotBlank() &&
+                                        (testSampleTitleDraft.isNotBlank() || testSampleTextDraft.isNotBlank())
+                                    ) {
+                                        val match = liveTemplateMatch
+                                        if (match != null) {
+                                            Text(
+                                                text = "Match! Amount: ${AmountFormatter.formatRupees(match.amountPaise)}" +
+                                                    if (!match.payerName.isNullOrBlank()) " • Payer: ${match.payerName}" else "",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = EmeraldPrimary,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                        } else {
+                                            Text(
+                                                text = "No match yet — check wording or 'Match Against' field.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = AmberWarning,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (ruleError != null) {
+                                Text(
+                                    text = ruleError.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = DangerRed,
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (editingRuleId != null) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            editingRuleId = null
+                                            editingRuleEnabled = true
+                                            ruleLabelDraft = ""
+                                            rulePkgDraft = ""
+                                            rulePatternDraft = ""
+                                            ruleFieldDraft = NotificationTemplateField.COMBINED
+                                            ruleError = null
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp),
+                                    ) {
+                                        Text("Cancel Edit")
+                                    }
+                                }
+                                Button(
+                                    onClick = {
+                                        val saved = onSaveFormatRule(
+                                            editingRuleId,
+                                            rulePkgDraft,
+                                            ruleLabelDraft,
+                                            rulePatternDraft,
+                                            ruleFieldDraft,
+                                            if (editingRuleId != null) editingRuleEnabled else true,
+                                        )
+                                        if (saved) {
+                                            editingRuleId = null
+                                            editingRuleEnabled = true
+                                            ruleLabelDraft = ""
+                                            rulePatternDraft = ""
+                                            ruleError = null
+                                            testSampleTitleDraft = ""
+                                            testSampleTextDraft = ""
+                                        } else {
+                                            ruleError = "Enter a valid package name and include {amount} in the template."
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = EmeraldPrimary,
+                                        contentColor = PureWhite,
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("save_format_rule_button"),
+                                ) {
+                                    Text(if (editingRuleId != null) "Update Rule" else "Save Rule")
+                                }
                             }
                         }
                     }
@@ -1296,7 +1964,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. Local Data (Backup/Restore + Clear)
+            // 5. Local Data (Complete v2 Backup/Restore + Clear)
             item {
                 SectionHeader(
                     title = stringResource(R.string.section_data),
@@ -1309,12 +1977,12 @@ fun SettingsScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "Offline JSON Backup & Restore",
+                                text = "Complete Offline JSON Backup",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = "Save or restore payment history as a local .json file. Duplicates are skipped automatically during restore.",
+                                text = "Saves & restores payment history, all settings, custom format templates, and uploaded chime / end-message audio clips in one local .json file.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
                             )
@@ -1344,7 +2012,7 @@ fun SettingsScreen(
                         ) {
                             Button(
                                 onClick = onExportBackup,
-                                enabled = !isBackupInProgress && state.stats.totalStoredCount > 0,
+                                enabled = !isBackupInProgress,
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp),
                                 colors = ButtonDefaults.buttonColors(
@@ -1440,6 +2108,189 @@ fun SettingsScreen(
             item {
                 Spacer(modifier = Modifier.height(8.dp))
             }
+        }
+    }
+}
+
+@Composable
+private fun AudioClipControlCard(
+    label: String,
+    fileDisplayName: String?,
+    helperText: String,
+    uploadButtonTag: String,
+    previewButtonTag: String,
+    onUpload: () -> Unit,
+    onPreview: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val hasFile = !fileDisplayName.isNullOrBlank()
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = SurfaceMuted,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = fileDisplayName ?: "No audio file uploaded yet",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (hasFile) EmeraldPrimary else TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (hasFile) {
+                    IconButton(onClick = onRemove) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Remove $label",
+                            tint = DangerRed,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = onUpload,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = EmeraldPrimary,
+                        contentColor = PureWhite,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .testTag(uploadButtonTag),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.FileUpload,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (hasFile) "Change Audio" else "Upload Audio")
+                }
+
+                if (hasFile) {
+                    OutlinedButton(
+                        onClick = onPreview,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .height(42.dp)
+                            .testTag(previewButtonTag),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Play")
+                    }
+                }
+            }
+
+            Text(
+                text = helperText,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextTertiary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FormatRuleRow(
+    rule: NotificationFormatRule,
+    onToggle: (Boolean) -> Unit,
+    onEdit: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                Text(
+                    text = rule.label,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${rule.packageName} • ${rule.matchField.displayLabel}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(
+                    checked = rule.enabled,
+                    onCheckedChange = onToggle,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = PureWhite,
+                        checkedTrackColor = EmeraldPrimary,
+                    ),
+                )
+                IconButton(onClick = onEdit) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = "Edit ${rule.label}",
+                        tint = EmeraldPrimary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                IconButton(onClick = onRemove) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Remove ${rule.label}",
+                        tint = DangerRed,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = SurfaceMuted,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = rule.pattern,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
