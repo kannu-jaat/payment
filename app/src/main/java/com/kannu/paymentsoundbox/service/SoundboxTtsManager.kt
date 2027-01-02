@@ -17,7 +17,10 @@ import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import com.kannu.paymentsoundbox.data.audio.SoundboxAudioStorage
 import com.kannu.paymentsoundbox.domain.formatter.AmountFormatter
+import com.kannu.paymentsoundbox.domain.model.ChimeMode
+import com.kannu.paymentsoundbox.domain.model.CustomEndMessageMode
 import com.kannu.paymentsoundbox.domain.model.SoundboxLanguage
 import com.kannu.paymentsoundbox.domain.model.SoundboxSettings
 import com.kannu.paymentsoundbox.domain.model.TtsVoiceStatus
@@ -31,33 +34,43 @@ import java.util.UUID
 import kotlin.math.ceil
 
 /**
- * Offline-first Android TextToSpeech manager for payment announcements.
+ * Offline-first Android TextToSpeech & audio clip manager for payment announcements.
  *
- * - Prefers installed offline voices (isNetworkConnectionRequired == false).
- * - Auto-routes to USAGE_MEDIA / STREAM_MUSIC when Bluetooth/wired audio is connected
- *   so 100% of audio goes straight to the external speaker at full loudness.
- * - Falls back to USAGE_ALARM / STREAM_ALARM on the phone speaker to bypass media mute.
- * - Uses navigation-guidance transient ducking (without pausing music) with a short
- *   pre-speech wait so the background song dips before the voice starts.
- * - Synthesizes announcements to a temporary cache WAV and plays them through MediaPlayer
- *   with LoudnessEnhancer so speech stays clear and punchy over background music.
+ * - Keeps BT/wired auto-routing (USAGE_MEDIA / STREAM_MUSIC) and phone fallback (USAGE_ALARM).
+ * - Uses navigation-guidance transient ducking (no song pause) with pre-speech wait.
+ * - Supports Default Beep, Custom Chime Audio, or Off before speech.
+ * - Supports Custom End Message as Text (TTS), Custom Audio, or Both in the same audio session.
+ * - Plays speech WAVs and custom clips through MediaPlayer + LoudnessEnhancer with dynamic
+ *   safety timeouts and automatic fallback to standard beep / tts.speak().
  */
 class SoundboxTtsManager(
     private val context: Context,
+    private val audioStorage: SoundboxAudioStorage = SoundboxAudioStorage(context.applicationContext),
 ) {
+    private enum class PlaybackStage {
+        IDLE,
+        SYNTHESIZING,
+        WAITING_FOR_DUCK,
+        PLAYING_CHIME,
+        PLAYING_SPEECH,
+        PLAYING_END_AUDIO,
+    }
+
     private data class QueuedUtterance(
         val amountPaise: Long,
         val settings: SoundboxSettings,
         val payerName: String? = null,
     )
 
-    private data class SynthRequest(
+    private data class ActiveAnnouncement(
         val utteranceId: String,
-        val file: File,
+        val speechFile: File,
         val useBtMediaRoute: Boolean,
         val requestedVolume: Float,
         val effectiveVolume: Float,
-        val playChimeBeforeSpeech: Boolean,
+        val chimeMode: ChimeMode,
+        val customChimeFile: File?,
+        val customEndAudioFile: File?,
         val spokenText: String,
         val focusRequestedAtMs: Long,
     )
@@ -85,34 +98,43 @@ class SoundboxTtsManager(
     }
 
     private val focusChangeListener = AudioManager.OnAudioFocusChangeListener {
-        // Transient announcement continues; focus is released once the queue finishes.
+        // Transient announcement continues; focus is released once playback completes.
     }
 
     private var audioFocusRequest: AudioFocusRequest? = null
     private var hasAudioFocus: Boolean = false
     private var savedAlarmVolume: Int? = null
 
+    @Volatile
     private var isSpeakingCurrent: Boolean = false
-    private var activeSynthRequest: SynthRequest? = null
+    private var activeStage: PlaybackStage = PlaybackStage.IDLE
+    private var activeRequest: ActiveAnnouncement? = null
     private var activeFallbackUtteranceId: String? = null
     private var activeMediaPlayer: MediaPlayer? = null
     private var activeLoudnessEnhancer: LoudnessEnhancer? = null
-    private var activeTempFile: File? = null
+    // Holds ONLY temporary cache WAV files created by synthesizeToFile (never user audio clips).
+    private var activeTempSpeechFile: File? = null
     private var pendingPlaybackRunnable: Runnable? = null
 
+    private var isPreviewPlaying: Boolean = false
+    private var activePreviewToken: String? = null
+
     private val releaseRunnable = Runnable {
-        if (!isSpeakingCurrent && pendingQueue.isEmpty()) {
+        if (!isSpeakingCurrent && !isPreviewPlaying && pendingQueue.isEmpty()) {
             releaseAudioSessionNow()
         }
     }
 
-    // Safety net in case a third-party TTS engine or MediaPlayer drops its callback.
+    // Safety net in case a TTS engine or MediaPlayer drops its completion callback.
     private val safetyReleaseRunnable = Runnable {
         cancelPendingPlayback()
-        val staleSynth = activeSynthRequest
-        activeSynthRequest = null
+        val staleReq = activeRequest
+        activeRequest = null
         activeFallbackUtteranceId = null
-        deleteQuietly(staleSynth?.file)
+        activePreviewToken = null
+        isPreviewPlaying = false
+        activeStage = PlaybackStage.IDLE
+        deleteQuietly(staleReq?.speechFile)
         releaseActivePlayer()
         isSpeakingCurrent = false
         releaseAudioSessionNow()
@@ -163,6 +185,7 @@ class SoundboxTtsManager(
                         mainHandler.post {
                             pendingQueue.clear()
                             isSpeakingCurrent = false
+                            activeStage = PlaybackStage.IDLE
                             releaseAudioSessionNow()
                         }
                     }
@@ -175,6 +198,7 @@ class SoundboxTtsManager(
                 )
                 pendingQueue.clear()
                 isSpeakingCurrent = false
+                activeStage = PlaybackStage.IDLE
                 releaseAudioSessionNow()
             }
         }
@@ -224,10 +248,11 @@ class SoundboxTtsManager(
         if (!settings.voiceEnabled) return
         preferredLanguage = settings.language
 
-        // Keep CPU awake immediately before the mainHandler runnable executes.
-        acquireWakeLock()
+        acquireWakeLock(DEFAULT_SAFETY_TIMEOUT_MS + 2_000L)
 
         mainHandler.post {
+            // Live payment announcements always preempt any settings preview clip.
+            cancelActivePreviewInternal()
             if (pendingQueue.size < MAX_QUEUE_SIZE) {
                 pendingQueue.addLast(QueuedUtterance(amountPaise, settings, payerName))
             }
@@ -239,13 +264,57 @@ class SoundboxTtsManager(
         }
     }
 
+    /**
+     * Previews an uploaded custom chime or custom end audio file using the same
+     * BT speaker routing, loudness enhancer, and transient ducking.
+     * Returns false immediately if the file is missing or a live announcement is playing.
+     */
+    fun previewCustomAudio(
+        fileName: String?,
+        settings: SoundboxSettings,
+    ): Boolean {
+        val file = audioStorage.resolveAudioFile(fileName) ?: return false
+        if (isSpeakingCurrent) return false
+
+        mainHandler.post {
+            if (isSpeakingCurrent) return@post
+            cancelActivePreviewInternal()
+
+            val useBtMediaRoute = isExternalAudioOutputConnected()
+            val requestedVolume = settings.volume.coerceIn(0.1f, 1.0f)
+            val effectiveVolume = beginAudioSession(useBtMediaRoute, requestedVolume)
+            val token = UUID.randomUUID().toString()
+            activePreviewToken = token
+            isPreviewPlaying = true
+
+            schedulePendingPlayback(DUCK_PRE_DELAY_MS) {
+                if (activePreviewToken != token) return@schedulePendingPlayback
+                playMediaFile(
+                    file = file,
+                    useBtMediaRoute = useBtMediaRoute,
+                    requestedVolume = requestedVolume,
+                    effectiveVolume = effectiveVolume,
+                    deleteOnRelease = false,
+                    isStillValid = { activePreviewToken == token },
+                    onComplete = { finishPreview(token) },
+                    onError = { finishPreview(token) },
+                )
+            }
+        }
+        return true
+    }
+
+    fun stopPreview() {
+        mainHandler.post {
+            cancelActivePreviewInternal()
+        }
+    }
+
     fun isMediaVolumeMuted(): Boolean {
         val manager = audioManager ?: return false
         return if (isExternalAudioOutputConnected()) {
-            // When BT/wired audio is connected, announcements use STREAM_MUSIC.
             manager.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
         } else {
-            // On phone speaker, announcements use STREAM_ALARM to bypass media mute.
             manager.isVolumeFixed && manager.getStreamVolume(AudioManager.STREAM_ALARM) == 0
         }
     }
@@ -257,18 +326,20 @@ class SoundboxTtsManager(
             mainHandler.removeCallbacks(releaseRunnable)
             mainHandler.removeCallbacks(safetyReleaseRunnable)
 
-            val staleSynth = activeSynthRequest
-            activeSynthRequest = null
+            val staleReq = activeRequest
+            activeRequest = null
             activeFallbackUtteranceId = null
+            activePreviewToken = null
+            isPreviewPlaying = false
+            activeStage = PlaybackStage.IDLE
             isSpeakingCurrent = false
-            deleteQuietly(staleSynth?.file)
+            deleteQuietly(staleReq?.speechFile)
             releaseActivePlayer()
 
             try {
                 tts?.stop()
                 tts?.shutdown()
             } catch (_: Exception) {
-                // Safe ignore during teardown
             } finally {
                 tts = null
                 isInitialized = false
@@ -339,13 +410,39 @@ class SoundboxTtsManager(
         engine.setPitch(1.0f)
 
         val effectivePayer = if (settings.announcePayerName) item.payerName else null
-        val effectiveCustomMessage = if (settings.customMessageEnabled) settings.customMessageText else null
+
+        val effectiveCustomText = if (
+            settings.customMessageEnabled &&
+            (settings.customEndMessageMode == CustomEndMessageMode.TEXT ||
+                settings.customEndMessageMode == CustomEndMessageMode.BOTH)
+        ) {
+            settings.customMessageText
+        } else {
+            null
+        }
+
+        val customEndAudioFile = if (
+            settings.customMessageEnabled &&
+            (settings.customEndMessageMode == CustomEndMessageMode.AUDIO ||
+                settings.customEndMessageMode == CustomEndMessageMode.BOTH)
+        ) {
+            audioStorage.resolveAudioFile(settings.customEndAudioFileName)
+        } else {
+            null
+        }
+
+        val resolvedChimeMode = settings.chimeMode
+        val customChimeFile = if (resolvedChimeMode == ChimeMode.CUSTOM_AUDIO) {
+            audioStorage.resolveAudioFile(settings.customChimeFileName)
+        } else {
+            null
+        }
 
         val spokenText = AmountFormatter.formatSpokenAnnouncement(
             amountPaise = item.amountPaise,
             language = effectiveLanguage,
             payerName = effectivePayer,
-            customMessage = effectiveCustomMessage,
+            customMessage = effectiveCustomText,
         )
 
         val useBtMediaRoute = isExternalAudioOutputConnected()
@@ -355,19 +452,22 @@ class SoundboxTtsManager(
         val utteranceId = "kannu_${UUID.randomUUID()}"
         val tempFile = File(appContext.cacheDir, "tts_alert_${utteranceId}.wav")
 
-        val synthRequest = SynthRequest(
+        val request = ActiveAnnouncement(
             utteranceId = utteranceId,
-            file = tempFile,
+            speechFile = tempFile,
             useBtMediaRoute = useBtMediaRoute,
             requestedVolume = requestedVolume,
             effectiveVolume = effectiveVolume,
-            playChimeBeforeSpeech = settings.playChimeBeforeSpeech,
+            chimeMode = resolvedChimeMode,
+            customChimeFile = customChimeFile,
+            customEndAudioFile = customEndAudioFile,
             spokenText = spokenText,
             focusRequestedAtMs = focusRequestedAtMs,
         )
 
+        activeRequest = request
+        activeStage = PlaybackStage.SYNTHESIZING
         configureAudioAttributes(useBtMediaRoute)
-        activeSynthRequest = synthRequest
 
         val synthResult = try {
             engine.synthesizeToFile(spokenText, Bundle(), tempFile, utteranceId)
@@ -376,84 +476,237 @@ class SoundboxTtsManager(
         }
 
         if (synthResult == TextToSpeech.ERROR) {
-            activeSynthRequest = null
             deleteQuietly(tempFile)
-            speakFallback(synthRequest)
+            proceedAfterSpeechReady(request, useFallbackTts = true)
         }
     }
 
-    private fun onSynthComplete(req: SynthRequest) {
-        if (!req.file.exists() || req.file.length() <= WAV_HEADER_BYTES) {
-            deleteQuietly(req.file)
-            speakFallback(req)
+    private fun onSynthComplete(req: ActiveAnnouncement) {
+        if (activeRequest?.utteranceId != req.utteranceId) {
+            deleteQuietly(req.speechFile)
             return
         }
+        if (!req.speechFile.exists() || req.speechFile.length() <= WAV_HEADER_BYTES) {
+            deleteQuietly(req.speechFile)
+            proceedAfterSpeechReady(req, useFallbackTts = true)
+            return
+        }
+        proceedAfterSpeechReady(req, useFallbackTts = false)
+    }
+
+    private fun proceedAfterSpeechReady(
+        req: ActiveAnnouncement,
+        useFallbackTts: Boolean,
+    ) {
+        if (activeRequest?.utteranceId != req.utteranceId) return
 
         val elapsedMs = SystemClock.elapsedRealtime() - req.focusRequestedAtMs
         val remainingDuckMs = (DUCK_PRE_DELAY_MS - elapsedMs).coerceIn(0L, DUCK_PRE_DELAY_MS)
+        activeStage = PlaybackStage.WAITING_FOR_DUCK
 
         schedulePendingPlayback(remainingDuckMs) {
-            if (req.playChimeBeforeSpeech) {
-                playSubtleChime(
-                    useBtMediaRoute = req.useBtMediaRoute,
-                    volumeFactor = if (req.useBtMediaRoute) req.requestedVolume else req.effectiveVolume,
-                )
-                schedulePendingPlayback(CHIME_TO_SPEECH_DELAY_MS) {
-                    playBoostedWav(req)
-                }
-            } else {
-                playBoostedWav(req)
+            if (activeRequest?.utteranceId != req.utteranceId) return@schedulePendingPlayback
+            playChimeThen(req) {
+                playSpeechOrFallback(req, useFallbackTts)
             }
         }
     }
 
-    private fun playBoostedWav(req: SynthRequest) {
+    private fun playChimeThen(
+        req: ActiveAnnouncement,
+        onAfterChime: () -> Unit,
+    ) {
+        if (activeRequest?.utteranceId != req.utteranceId) return
+        val volumeFactor = if (req.useBtMediaRoute) req.requestedVolume else req.effectiveVolume
+
+        when (req.chimeMode) {
+            ChimeMode.OFF -> onAfterChime()
+            ChimeMode.DEFAULT_BEEP -> {
+                activeStage = PlaybackStage.PLAYING_CHIME
+                playSubtleChime(req.useBtMediaRoute, volumeFactor)
+                schedulePendingPlayback(CHIME_TO_SPEECH_DELAY_MS, onAfterChime)
+            }
+            ChimeMode.CUSTOM_AUDIO -> {
+                val chimeFile = req.customChimeFile
+                if (chimeFile != null && chimeFile.exists()) {
+                    activeStage = PlaybackStage.PLAYING_CHIME
+                    playMediaFile(
+                        file = chimeFile,
+                        useBtMediaRoute = req.useBtMediaRoute,
+                        requestedVolume = req.requestedVolume,
+                        effectiveVolume = req.effectiveVolume,
+                        deleteOnRelease = false,
+                        isStillValid = { activeRequest?.utteranceId == req.utteranceId },
+                        onComplete = {
+                            schedulePendingPlayback(CUSTOM_CHIME_GAP_MS, onAfterChime)
+                        },
+                        onError = {
+                            // Fall back to default electronic chime if custom clip fails to decode.
+                            playSubtleChime(req.useBtMediaRoute, volumeFactor)
+                            schedulePendingPlayback(CHIME_TO_SPEECH_DELAY_MS, onAfterChime)
+                        },
+                    )
+                } else {
+                    activeStage = PlaybackStage.PLAYING_CHIME
+                    playSubtleChime(req.useBtMediaRoute, volumeFactor)
+                    schedulePendingPlayback(CHIME_TO_SPEECH_DELAY_MS, onAfterChime)
+                }
+            }
+        }
+    }
+
+    private fun playSpeechOrFallback(
+        req: ActiveAnnouncement,
+        useFallbackTts: Boolean,
+    ) {
+        if (activeRequest?.utteranceId != req.utteranceId) return
+        activeStage = PlaybackStage.PLAYING_SPEECH
+
+        if (useFallbackTts) {
+            speakFallbackSpeech(req)
+        } else {
+            playMediaFile(
+                file = req.speechFile,
+                useBtMediaRoute = req.useBtMediaRoute,
+                requestedVolume = req.requestedVolume,
+                effectiveVolume = req.effectiveVolume,
+                deleteOnRelease = true,
+                isStillValid = { activeRequest?.utteranceId == req.utteranceId },
+                onComplete = { afterSpeechFinished(req) },
+                onError = { speakFallbackSpeech(req) },
+            )
+        }
+    }
+
+    private fun speakFallbackSpeech(req: ActiveAnnouncement) {
+        val engine = tts
+        if (engine == null || !isInitialized || activeRequest?.utteranceId != req.utteranceId) {
+            finishCurrentAnnouncement()
+            return
+        }
+
+        val fallbackId = "kannu_fb_${UUID.randomUUID()}"
+        activeFallbackUtteranceId = fallbackId
+        extendAudioSessionSafety(DEFAULT_SAFETY_TIMEOUT_MS)
+
+        configureAudioAttributes(req.useBtMediaRoute)
+        val targetStream = if (req.useBtMediaRoute) {
+            AudioManager.STREAM_MUSIC
+        } else {
+            AudioManager.STREAM_ALARM
+        }
+        val targetVolume = if (req.useBtMediaRoute) req.requestedVolume else req.effectiveVolume
+        val params = Bundle().apply {
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, targetVolume)
+            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, targetStream)
+        }
+
+        val result = try {
+            engine.speak(req.spokenText, TextToSpeech.QUEUE_FLUSH, params, fallbackId)
+        } catch (_: Exception) {
+            TextToSpeech.ERROR
+        }
+
+        if (result == TextToSpeech.ERROR) {
+            activeFallbackUtteranceId = null
+            finishCurrentAnnouncement()
+        }
+    }
+
+    private fun afterSpeechFinished(req: ActiveAnnouncement) {
+        if (activeRequest?.utteranceId != req.utteranceId) return
         releaseActivePlayer()
-        activeTempFile = req.file
+        deleteQuietly(req.speechFile)
+
+        val endAudioFile = req.customEndAudioFile
+        if (endAudioFile != null && endAudioFile.exists()) {
+            schedulePendingPlayback(SPEECH_TO_END_AUDIO_GAP_MS) {
+                if (activeRequest?.utteranceId != req.utteranceId) return@schedulePendingPlayback
+                activeStage = PlaybackStage.PLAYING_END_AUDIO
+                playMediaFile(
+                    file = endAudioFile,
+                    useBtMediaRoute = req.useBtMediaRoute,
+                    requestedVolume = req.requestedVolume,
+                    effectiveVolume = req.effectiveVolume,
+                    deleteOnRelease = false,
+                    isStillValid = { activeRequest?.utteranceId == req.utteranceId },
+                    onComplete = { finishCurrentAnnouncement() },
+                    onError = { finishCurrentAnnouncement() },
+                )
+            }
+        } else {
+            finishCurrentAnnouncement()
+        }
+    }
+
+    private fun playMediaFile(
+        file: File,
+        useBtMediaRoute: Boolean,
+        requestedVolume: Float,
+        effectiveVolume: Float,
+        deleteOnRelease: Boolean,
+        isStillValid: () -> Boolean,
+        onComplete: () -> Unit,
+        onError: () -> Unit,
+    ) {
+        releaseActivePlayer()
+        if (deleteOnRelease) {
+            activeTempSpeechFile = file
+        }
 
         val player = MediaPlayer()
         activeMediaPlayer = player
 
         try {
-            player.setAudioAttributes(buildPlaybackAudioAttributes(req.useBtMediaRoute))
-            FileInputStream(req.file).use { fis ->
+            player.setAudioAttributes(buildPlaybackAudioAttributes(useBtMediaRoute))
+            FileInputStream(file).use { fis ->
                 player.setDataSource(fis.fd)
             }
 
             player.setOnPreparedListener { mp ->
-                if (activeMediaPlayer !== mp) return@setOnPreparedListener
-                val playbackVolume = if (req.useBtMediaRoute) {
-                    req.requestedVolume.coerceIn(0.1f, 1.0f)
+                if (activeMediaPlayer !== mp || !isStillValid()) return@setOnPreparedListener
+
+                val durationMs = try {
+                    mp.duration.toLong()
+                } catch (_: Exception) {
+                    0L
+                }
+                if (durationMs > 0L) {
+                    extendAudioSessionSafety(durationMs.coerceAtMost(MAX_CLIP_TIMEOUT_MS))
+                }
+
+                val playbackVolume = if (useBtMediaRoute) {
+                    requestedVolume.coerceIn(0.1f, 1.0f)
                 } else {
-                    req.effectiveVolume.coerceIn(0.1f, 1.0f)
+                    effectiveVolume.coerceIn(0.1f, 1.0f)
                 }
                 mp.setVolume(playbackVolume, playbackVolume)
-                attachLoudnessBoost(mp, req.useBtMediaRoute, req.requestedVolume)
+                attachLoudnessBoost(mp, useBtMediaRoute, requestedVolume)
                 try {
                     mp.start()
                 } catch (_: Exception) {
                     releaseActivePlayer()
-                    speakFallback(req)
+                    onError()
                 }
             }
 
             player.setOnCompletionListener { mp ->
-                if (activeMediaPlayer !== mp) return@setOnCompletionListener
+                if (activeMediaPlayer !== mp || !isStillValid()) return@setOnCompletionListener
                 releaseActivePlayer()
-                finishCurrentAnnouncement()
+                onComplete()
             }
 
             player.setOnErrorListener { mp, _, _ ->
-                if (activeMediaPlayer !== mp) return@setOnErrorListener true
+                if (activeMediaPlayer !== mp || !isStillValid()) return@setOnErrorListener true
                 releaseActivePlayer()
-                speakFallback(req)
+                onError()
                 true
             }
 
             player.prepareAsync()
         } catch (_: Exception) {
             releaseActivePlayer()
-            speakFallback(req)
+            onError()
         }
     }
 
@@ -462,7 +715,6 @@ class SoundboxTtsManager(
         useBtMediaRoute: Boolean,
         requestedVolume: Float,
     ) {
-        // Only boost above 50% slider so low volume settings stay genuinely quiet.
         if (requestedVolume < 0.5f) return
         val maxGainMb = if (useBtMediaRoute) MAX_BT_LOUDNESS_BOOST_MB else MAX_PHONE_LOUDNESS_BOOST_MB
         val scaled = ((requestedVolume - 0.3f) / 0.7f) * maxGainMb
@@ -473,68 +725,17 @@ class SoundboxTtsManager(
             enhancer.enabled = true
             activeLoudnessEnhancer = enhancer
         } catch (_: Exception) {
-            // Device audio HAL may not support LoudnessEnhancer; proceed with standard playback.
             activeLoudnessEnhancer = null
-        }
-    }
-
-    private fun speakFallback(req: SynthRequest) {
-        val engine = tts
-        if (engine == null || !isInitialized) {
-            finishCurrentAnnouncement()
-            return
-        }
-
-        val elapsedMs = SystemClock.elapsedRealtime() - req.focusRequestedAtMs
-        val remainingDuckMs = (DUCK_PRE_DELAY_MS - elapsedMs).coerceIn(0L, DUCK_PRE_DELAY_MS)
-        val fallbackId = "kannu_fb_${UUID.randomUUID()}"
-        activeFallbackUtteranceId = fallbackId
-
-        val speakNow: () -> Unit = {
-            if (tts !== engine || !isInitialized || activeFallbackUtteranceId != fallbackId) {
-                if (activeFallbackUtteranceId == fallbackId) {
-                    activeFallbackUtteranceId = null
-                    finishCurrentAnnouncement()
-                }
-            } else {
-                configureAudioAttributes(req.useBtMediaRoute)
-                val targetStream = if (req.useBtMediaRoute) {
-                    AudioManager.STREAM_MUSIC
-                } else {
-                    AudioManager.STREAM_ALARM
-                }
-                val targetVolume = if (req.useBtMediaRoute) req.requestedVolume else req.effectiveVolume
-                val params = Bundle().apply {
-                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, targetVolume)
-                    putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, targetStream)
-                }
-                val result = try {
-                    engine.speak(req.spokenText, TextToSpeech.QUEUE_FLUSH, params, fallbackId)
-                } catch (_: Exception) {
-                    TextToSpeech.ERROR
-                }
-                if (result == TextToSpeech.ERROR) {
-                    activeFallbackUtteranceId = null
-                    finishCurrentAnnouncement()
-                }
-            }
-        }
-
-        schedulePendingPlayback(remainingDuckMs) {
-            if (req.playChimeBeforeSpeech) {
-                playSubtleChime(
-                    useBtMediaRoute = req.useBtMediaRoute,
-                    volumeFactor = if (req.useBtMediaRoute) req.requestedVolume else req.effectiveVolume,
-                )
-                schedulePendingPlayback(CHIME_TO_SPEECH_DELAY_MS, speakNow)
-            } else {
-                speakNow()
-            }
         }
     }
 
     private fun finishCurrentAnnouncement() {
         cancelPendingPlayback()
+        releaseActivePlayer()
+        deleteQuietly(activeRequest?.speechFile)
+        activeRequest = null
+        activeFallbackUtteranceId = null
+        activeStage = PlaybackStage.IDLE
         isSpeakingCurrent = false
         if (pendingQueue.isNotEmpty()) {
             processNextInQueue()
@@ -543,24 +744,46 @@ class SoundboxTtsManager(
         }
     }
 
+    private fun finishPreview(token: String) {
+        if (activePreviewToken != token) return
+        activePreviewToken = null
+        isPreviewPlaying = false
+        scheduleReleaseIfIdle()
+    }
+
+    private fun cancelActivePreviewInternal() {
+        if (!isPreviewPlaying && activePreviewToken == null) return
+        activePreviewToken = null
+        isPreviewPlaying = false
+        cancelPendingPlayback()
+        releaseActivePlayer()
+        if (!isSpeakingCurrent && pendingQueue.isEmpty()) {
+            releaseAudioSessionNow()
+        }
+    }
+
     private fun beginAudioSession(
         useBtMediaRoute: Boolean,
         requestedVolume: Float,
     ): Float {
         mainHandler.removeCallbacks(releaseRunnable)
-        mainHandler.removeCallbacks(safetyReleaseRunnable)
-        mainHandler.postDelayed(safetyReleaseRunnable, SAFETY_RELEASE_TIMEOUT_MS)
-
-        acquireWakeLock()
+        extendAudioSessionSafety(DEFAULT_SAFETY_TIMEOUT_MS)
         requestDuckingAudioFocus()
 
         return if (useBtMediaRoute) {
-            // Never lower STREAM_MUSIC or alter ALARM while routing to Bluetooth speaker.
             restoreAlarmVolume()
             requestedVolume
         } else {
             applyTemporaryAlarmVolume(requestedVolume)
         }
+    }
+
+    private fun extendAudioSessionSafety(estimatedDurationMs: Long) {
+        val timeoutMs = (estimatedDurationMs + SAFETY_BUFFER_MS)
+            .coerceIn(DEFAULT_SAFETY_TIMEOUT_MS, MAX_SAFETY_TIMEOUT_MS)
+        mainHandler.removeCallbacks(safetyReleaseRunnable)
+        mainHandler.postDelayed(safetyReleaseRunnable, timeoutMs)
+        acquireWakeLock(timeoutMs + 2_000L)
     }
 
     private fun applyTemporaryAlarmVolume(requestedVolume: Float): Float {
@@ -573,12 +796,10 @@ class SoundboxTtsManager(
                 savedAlarmVolume = manager.getStreamVolume(AudioManager.STREAM_ALARM)
             }
 
-            // Use ceil so playback attenuation maps cleanly to the requested percentage.
             val desiredStep = ceil(requestedVolume * maxVol).toInt().coerceIn(1, maxVol)
             try {
                 manager.setStreamVolume(AudioManager.STREAM_ALARM, desiredStep, 0)
             } catch (_: SecurityException) {
-                // Device DND/policy may disallow adjusting alarm volume; rely on playback volume.
             } catch (_: Exception) {
             }
 
@@ -727,14 +948,14 @@ class SoundboxTtsManager(
             }
         }
 
-        val temp = activeTempFile
-        activeTempFile = null
+        val temp = activeTempSpeechFile
+        activeTempSpeechFile = null
         deleteQuietly(temp)
     }
 
-    private fun acquireWakeLock() {
+    private fun acquireWakeLock(timeoutMs: Long) {
         try {
-            wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+            wakeLock?.acquire(timeoutMs)
         } catch (_: Exception) {
         }
     }
@@ -750,10 +971,9 @@ class SoundboxTtsManager(
     }
 
     private fun scheduleReleaseIfIdle() {
-        if (isSpeakingCurrent || pendingQueue.isNotEmpty()) return
+        if (isSpeakingCurrent || isPreviewPlaying || pendingQueue.isNotEmpty()) return
         mainHandler.removeCallbacks(safetyReleaseRunnable)
         mainHandler.removeCallbacks(releaseRunnable)
-        // Hold focus briefly so the final syllable finishes before the song rises back up.
         mainHandler.postDelayed(releaseRunnable, RELEASE_TAIL_DELAY_MS)
     }
 
@@ -803,7 +1023,6 @@ class SoundboxTtsManager(
     }
 
     private fun buildFocusAudioAttributes(): AudioAttributes {
-        // Navigation-guidance speech tells music apps to duck cleanly without pausing playback.
         return AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -822,15 +1041,21 @@ class SoundboxTtsManager(
 
             override fun onDone(utteranceId: String?) {
                 mainHandler.post {
-                    val synth = activeSynthRequest
-                    if (synth != null && utteranceId == synth.utteranceId) {
-                        activeSynthRequest = null
-                        onSynthComplete(synth)
+                    val req = activeRequest
+                    if (req != null &&
+                        activeStage == PlaybackStage.SYNTHESIZING &&
+                        utteranceId == req.utteranceId
+                    ) {
+                        onSynthComplete(req)
                         return@post
                     }
                     if (utteranceId != null && utteranceId == activeFallbackUtteranceId) {
                         activeFallbackUtteranceId = null
-                        finishCurrentAnnouncement()
+                        if (req != null) {
+                            afterSpeechFinished(req)
+                        } else {
+                            finishCurrentAnnouncement()
+                        }
                     }
                 }
             }
@@ -852,11 +1077,13 @@ class SoundboxTtsManager(
 
     private fun handleUtteranceFailure(utteranceId: String?) {
         mainHandler.post {
-            val synth = activeSynthRequest
-            if (synth != null && utteranceId == synth.utteranceId) {
-                activeSynthRequest = null
-                deleteQuietly(synth.file)
-                speakFallback(synth)
+            val req = activeRequest
+            if (req != null &&
+                activeStage == PlaybackStage.SYNTHESIZING &&
+                utteranceId == req.utteranceId
+            ) {
+                deleteQuietly(req.speechFile)
+                proceedAfterSpeechReady(req, useFallbackTts = true)
                 return@post
             }
             if (utteranceId != null && utteranceId == activeFallbackUtteranceId) {
@@ -981,10 +1208,14 @@ class SoundboxTtsManager(
     companion object {
         private const val MAX_QUEUE_SIZE = 10
         private const val WAV_HEADER_BYTES = 44L
-        private const val WAKE_LOCK_TIMEOUT_MS = 16_000L
-        private const val SAFETY_RELEASE_TIMEOUT_MS = 16_000L
+        private const val DEFAULT_SAFETY_TIMEOUT_MS = 16_000L
+        private const val MAX_CLIP_TIMEOUT_MS = 60_000L
+        private const val SAFETY_BUFFER_MS = 6_000L
+        private const val MAX_SAFETY_TIMEOUT_MS = 66_000L
         private const val DUCK_PRE_DELAY_MS = 280L
         private const val CHIME_TO_SPEECH_DELAY_MS = 220L
+        private const val CUSTOM_CHIME_GAP_MS = 120L
+        private const val SPEECH_TO_END_AUDIO_GAP_MS = 140L
         private const val RELEASE_TAIL_DELAY_MS = 350L
         private const val STALE_TEMP_AGE_MS = 60_000L
         private const val MIN_LOUDNESS_BOOST_MB = 250
