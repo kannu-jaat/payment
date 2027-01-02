@@ -7,10 +7,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.kannu.paymentsoundbox.AppContainer
+import com.kannu.paymentsoundbox.data.audio.AudioSlot
+import com.kannu.paymentsoundbox.data.repository.BackupAudioExtras
 import com.kannu.paymentsoundbox.data.repository.BackupImportResult
 import com.kannu.paymentsoundbox.domain.formatter.AmountFormatter
+import com.kannu.paymentsoundbox.domain.model.CapturedNotificationSample
+import com.kannu.paymentsoundbox.domain.model.ChimeMode
+import com.kannu.paymentsoundbox.domain.model.CustomEndMessageMode
 import com.kannu.paymentsoundbox.domain.model.DashboardStats
 import com.kannu.paymentsoundbox.domain.model.ListenerConnectionState
+import com.kannu.paymentsoundbox.domain.model.NotificationTemplateField
 import com.kannu.paymentsoundbox.domain.model.PaymentRecord
 import com.kannu.paymentsoundbox.domain.model.SmsAppOption
 import com.kannu.paymentsoundbox.domain.model.SoundboxLanguage
@@ -45,6 +51,9 @@ data class SoundboxUiState(
     val isPhonePeInstalled: Boolean = false,
     val recentNotificationPackages: List<String> = emptyList(),
     val recentSmsSenders: List<String> = emptyList(),
+    val capturingPackage: String? = null,
+    val captureExpiresAtMillis: Long = 0L,
+    val capturedSample: CapturedNotificationSample? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -104,11 +113,28 @@ class SoundboxViewModel(
         )
     }
 
-    private val recentDiscoveryFlow = combine(
+    private val captureFlow = combine(
+        PaymentNotificationListenerService.capturingPackage,
+        PaymentNotificationListenerService.captureExpiresAtMillis,
+        PaymentNotificationListenerService.capturedSample,
+    ) { capturingPkg, expiresAt, sample ->
+        CaptureSnapshot(
+            capturingPackage = capturingPkg,
+            captureExpiresAtMillis = expiresAt,
+            capturedSample = sample,
+        )
+    }
+
+    private val discoveryFlow = combine(
         PaymentNotificationListenerService.recentNotificationPackages,
         PaymentNotificationListenerService.recentSmsSenders,
-    ) { recentApps, recentSenders ->
-        recentApps to recentSenders
+        captureFlow,
+    ) { recentApps, recentSenders, capture ->
+        DiscoverySnapshot(
+            recentApps = recentApps,
+            recentSenders = recentSenders,
+            capture = capture,
+        )
     }
 
     val uiState: StateFlow<SoundboxUiState> = combine(
@@ -116,8 +142,8 @@ class SoundboxViewModel(
         statsFlow,
         container.paymentRepository.allPayments,
         environmentFlow,
-        recentDiscoveryFlow,
-    ) { settings, stats, payments, env, recent ->
+        discoveryFlow,
+    ) { settings, stats, payments, env, discovery ->
         SoundboxUiState(
             settings = settings,
             stats = stats,
@@ -127,8 +153,11 @@ class SoundboxViewModel(
             voiceStatus = env.voiceStatus,
             isMediaVolumeMuted = env.muted,
             isPhonePeInstalled = env.phonePeInstalled,
-            recentNotificationPackages = recent.first,
-            recentSmsSenders = recent.second,
+            recentNotificationPackages = discovery.recentApps,
+            recentSmsSenders = discovery.recentSenders,
+            capturingPackage = discovery.capture.capturingPackage,
+            captureExpiresAtMillis = discovery.capture.captureExpiresAtMillis,
+            capturedSample = discovery.capture.capturedSample,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -190,6 +219,52 @@ class SoundboxViewModel(
         }
     }
 
+    fun setChimeMode(mode: ChimeMode) {
+        viewModelScope.launch {
+            container.preferencesRepository.setChimeMode(mode)
+        }
+    }
+
+    fun importCustomChimeAudio(
+        uri: Uri,
+        onResult: (Result<String>) -> Unit,
+    ) {
+        container.ttsManager.stopPreview()
+        viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    val imported = container.audioStorage.copyFromUri(AudioSlot.CHIME, uri).getOrThrow()
+                    container.preferencesRepository.setCustomChimeAudio(
+                        fileName = imported.fileName,
+                        displayName = imported.displayName,
+                    )
+                    imported.displayName
+                }.let { Result.success(it) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            onResult(result)
+        }
+    }
+
+    fun removeCustomChimeAudio() {
+        container.ttsManager.stopPreview()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                container.audioStorage.deleteSlotFiles(AudioSlot.CHIME)
+            }
+            container.preferencesRepository.clearCustomChimeAudio()
+        }
+    }
+
+    fun previewCustomChime(): Boolean {
+        isMediaMuted.value = container.ttsManager.isMediaVolumeMuted()
+        val settings = uiState.value.settings
+        return container.ttsManager.previewCustomAudio(settings.customChimeFileName, settings)
+    }
+
     fun setAnnouncePayerName(enabled: Boolean) {
         viewModelScope.launch {
             container.preferencesRepository.setAnnouncePayerName(enabled)
@@ -206,6 +281,56 @@ class SoundboxViewModel(
         viewModelScope.launch {
             container.preferencesRepository.setCustomMessageText(message)
         }
+    }
+
+    fun setCustomEndMessageMode(mode: CustomEndMessageMode) {
+        viewModelScope.launch {
+            container.preferencesRepository.setCustomEndMessageMode(mode)
+        }
+    }
+
+    fun importCustomEndAudio(
+        uri: Uri,
+        onResult: (Result<String>) -> Unit,
+    ) {
+        container.ttsManager.stopPreview()
+        viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    val imported = container.audioStorage.copyFromUri(AudioSlot.CUSTOM_END, uri).getOrThrow()
+                    container.preferencesRepository.setCustomEndAudio(
+                        fileName = imported.fileName,
+                        displayName = imported.displayName,
+                    )
+                    imported.displayName
+                }.let { Result.success(it) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            onResult(result)
+        }
+    }
+
+    fun removeCustomEndAudio() {
+        container.ttsManager.stopPreview()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                container.audioStorage.deleteSlotFiles(AudioSlot.CUSTOM_END)
+            }
+            container.preferencesRepository.clearCustomEndAudio()
+        }
+    }
+
+    fun previewCustomEndAudio(): Boolean {
+        isMediaMuted.value = container.ttsManager.isMediaVolumeMuted()
+        val settings = uiState.value.settings
+        return container.ttsManager.previewCustomAudio(settings.customEndAudioFileName, settings)
+    }
+
+    fun stopAudioPreview() {
+        container.ttsManager.stopPreview()
     }
 
     fun setDuplicateFilterEnabled(enabled: Boolean) {
@@ -264,7 +389,6 @@ class SoundboxViewModel(
     ): Boolean {
         val pkg = PaymentNotificationParser.normalizePackageName(rawPackageOrPlayUrl) ?: return false
 
-        // Enable built-in option instead of creating a duplicate custom entry.
         UpiAppOption.fromPackage(pkg)?.let { builtIn ->
             setUpiAppEnabled(builtIn, true)
             return true
@@ -294,6 +418,60 @@ class SoundboxViewModel(
         viewModelScope.launch {
             container.preferencesRepository.removeCustomApp(packageName)
         }
+    }
+
+    fun saveNotificationFormatRule(
+        id: String? = null,
+        rawPackageOrPlayUrl: String,
+        label: String,
+        pattern: String,
+        matchField: NotificationTemplateField = NotificationTemplateField.COMBINED,
+        enabled: Boolean = true,
+    ): Boolean {
+        val pkg = PaymentNotificationParser.normalizePackageName(rawPackageOrPlayUrl) ?: return false
+        val cleanPattern = pattern.trim().take(240)
+        if (cleanPattern.isEmpty() || !cleanPattern.contains("{amount}", ignoreCase = true)) {
+            return false
+        }
+
+        viewModelScope.launch {
+            container.preferencesRepository.addOrUpdateNotificationFormatRule(
+                id = id,
+                rawPackageName = pkg,
+                label = label,
+                pattern = cleanPattern,
+                matchField = matchField,
+                enabled = enabled,
+            )
+        }
+        return true
+    }
+
+    fun setNotificationFormatRuleEnabled(ruleId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepository.setNotificationFormatRuleEnabled(ruleId, enabled)
+        }
+    }
+
+    fun removeNotificationFormatRule(ruleId: String) {
+        viewModelScope.launch {
+            container.preferencesRepository.removeNotificationFormatRule(ruleId)
+        }
+    }
+
+    fun startSampleCapture(rawPackageOrPlayUrl: String): Boolean {
+        return PaymentNotificationListenerService.startSampleCapture(
+            rawPackageName = rawPackageOrPlayUrl,
+            durationSeconds = 60,
+        )
+    }
+
+    fun stopSampleCapture() {
+        PaymentNotificationListenerService.stopSampleCapture()
+    }
+
+    fun clearCapturedSample() {
+        PaymentNotificationListenerService.clearCapturedSample()
     }
 
     fun addCustomBankSender(
@@ -439,7 +617,25 @@ class SoundboxViewModel(
         viewModelScope.launch {
             val result = try {
                 withContext(Dispatchers.IO) {
-                    val json = container.paymentRepository.exportBackupJson()
+                    val currentSettings = container.preferencesRepository.getCurrentSettings()
+                    val settingsJson = container.preferencesRepository.settingsToBackupJson(currentSettings)
+                    val chimeJson = container.audioStorage.exportSlotToJson(
+                        slot = AudioSlot.CHIME,
+                        fileName = currentSettings.customChimeFileName,
+                        displayName = currentSettings.customChimeDisplayName,
+                    )
+                    val endJson = container.audioStorage.exportSlotToJson(
+                        slot = AudioSlot.CUSTOM_END,
+                        fileName = currentSettings.customEndAudioFileName,
+                        displayName = currentSettings.customEndAudioDisplayName,
+                    )
+
+                    val json = container.paymentRepository.exportBackupJson(
+                        settingsJson = settingsJson,
+                        chimeAudioJson = chimeJson,
+                        customEndAudioJson = endJson,
+                    )
+
                     val outputStream = try {
                         appContext.contentResolver.openOutputStream(uri, "wt")
                     } catch (_: Exception) {
@@ -470,13 +666,35 @@ class SoundboxViewModel(
     ) {
         if (_isBackupInProgress.value) return
         _isBackupInProgress.value = true
+        container.ttsManager.stopPreview()
 
         viewModelScope.launch {
             val result = try {
                 val importSummary = withContext(Dispatchers.IO) {
                     val rawJson = readBackupTextSafely(uri).removePrefix("\uFEFF")
-                    container.paymentRepository.importBackupJson(rawJson)
+                    container.paymentRepository.importBackupJson(rawJson) { settingsJson, chimeJson, endJson ->
+                        val restoredChime = container.audioStorage.importSlotFromJson(
+                            slot = AudioSlot.CHIME,
+                            jsonObject = chimeJson,
+                        )
+                        val restoredEnd = container.audioStorage.importSlotFromJson(
+                            slot = AudioSlot.CUSTOM_END,
+                            jsonObject = endJson,
+                        )
+                        val restoredAny = container.preferencesRepository.restoreSettingsFromBackupJson(
+                            settingsJson = settingsJson,
+                            restoredChimeAudio = restoredChime,
+                            restoredEndAudio = restoredEnd,
+                        )
+                        BackupAudioExtras(
+                            settingsRestored = restoredAny && settingsJson != null,
+                            chimeAudioRestored = restoredChime != null,
+                            customEndAudioRestored = restoredEnd != null,
+                        )
+                    }
                 }
+                val updatedSettings = container.preferencesRepository.getCurrentSettings()
+                container.ttsManager.refreshVoiceStatus(updatedSettings.language)
                 todayStartMillis.value = AmountFormatter.startOfDayMillis()
                 Result.success(importSummary)
             } catch (ce: CancellationException) {
@@ -503,7 +721,7 @@ class SoundboxViewModel(
                 if (read == -1) break
                 totalBytes += read
                 if (totalBytes > MAX_BACKUP_BYTES) {
-                    throw IllegalArgumentException("Backup file is too large (max 10 MB).")
+                    throw IllegalArgumentException("Backup file is too large (max 16 MB).")
                 }
                 buffer.write(chunk, 0, read)
             }
@@ -519,6 +737,18 @@ class SoundboxViewModel(
         val phonePeInstalled: Boolean,
     )
 
+    private data class CaptureSnapshot(
+        val capturingPackage: String?,
+        val captureExpiresAtMillis: Long,
+        val capturedSample: CapturedNotificationSample?,
+    )
+
+    private data class DiscoverySnapshot(
+        val recentApps: List<String>,
+        val recentSenders: List<String>,
+        val capture: CaptureSnapshot,
+    )
+
     class Factory(
         private val application: Application,
         private val container: AppContainer,
@@ -530,6 +760,6 @@ class SoundboxViewModel(
     }
 
     companion object {
-        private const val MAX_BACKUP_BYTES = 10 * 1024 * 1024
+        private const val MAX_BACKUP_BYTES = 16 * 1024 * 1024
     }
 }
