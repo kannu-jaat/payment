@@ -5,9 +5,11 @@ import android.app.Person
 import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.kannu.paymentsoundbox.KannuSoundboxApp
+import com.kannu.paymentsoundbox.domain.model.CapturedNotificationSample
 import com.kannu.paymentsoundbox.domain.model.NotificationParseResult
 import com.kannu.paymentsoundbox.domain.model.SoundboxSettings
 import com.kannu.paymentsoundbox.domain.parser.PaymentNotificationParser
@@ -23,15 +25,8 @@ import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 
 /**
- * System-managed NotificationListenerService for Multi-UPI and Bank SMS notification alerts.
- *
- * PRIVACY GUARANTEE:
- * - For non-allowed packages, returns BEFORE reading any notification extras (records only
- *   the packageName in RAM so users can 1-tap add custom apps in Settings).
- * - For SMS notifications, records only valid alphanumeric bank sender codes in RAM
- *   (never stores raw SMS text, OTPs, or personal mobile numbers).
- * - Persists ONLY (amountPaise, timestamp, optional payerName) into local Room storage.
- * - Does NOT require a foreground service, SMS runtime permissions, or INTERNET permission.
+ * System-managed NotificationListenerService for Multi-UPI apps, Bank SMS notifications,
+ * and optional 60-second RAM-only sample capture for building custom notification format rules.
  */
 class PaymentNotificationListenerService : NotificationListenerService() {
 
@@ -39,6 +34,11 @@ class PaymentNotificationListenerService : NotificationListenerService() {
         val title: String?,
         val text: String?,
         val bigText: String?,
+    )
+
+    private data class CaptureSession(
+        val targetPackage: String,
+        val expiresAtElapsedMs: Long,
     )
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -61,8 +61,16 @@ class PaymentNotificationListenerService : NotificationListenerService() {
         val app = application as? KannuSoundboxApp ?: return
         val container = app.container
 
-        // Fast privacy gate: inspect NO extras for non-allowed packages.
         val pkg = sbn.packageName ?: return
+        val notification = sbn.notification ?: return
+        val isGroupSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+
+        // Optional 60-second RAM-only sample capture for the single target app chosen by the user.
+        if (!isGroupSummary) {
+            handleSampleCaptureIfActive(pkg, notification)
+        }
+
+        // Fast privacy gate: inspect NO extras for non-allowed packages.
         val cachedSettings = container.latestSettingsSnapshot()
         if (!container.parser.isPackageAllowed(pkg, cachedSettings)) {
             recordRecentNotificationPackage(pkg)
@@ -70,14 +78,16 @@ class PaymentNotificationListenerService : NotificationListenerService() {
         }
 
         // Ignore group summary notifications so payments are never double-read.
-        val notification = sbn.notification ?: return
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) {
+        if (isGroupSummary) {
             return
         }
 
         val extras = notification.extras ?: return
         val isSmsPkg = container.parser.isEnabledSmsPackage(pkg, cachedSettings)
-        val payload = extractNotificationPayload(extras, isSmsPkg)
+        val useMessagingStyle = isSmsPkg ||
+            pkg in MESSAGING_STYLE_PACKAGES ||
+            extras.containsKey(Notification.EXTRA_MESSAGES)
+        val payload = extractNotificationPayload(extras, useMessagingStyle)
 
         if (isSmsPkg) {
             recordRecentSmsSender(payload.title)
@@ -150,7 +160,10 @@ class PaymentNotificationListenerService : NotificationListenerService() {
 
             val extras = notification.extras ?: continue
             val isSmsPkg = container.parser.isEnabledSmsPackage(pkg, settings)
-            val payload = extractNotificationPayload(extras, isSmsPkg)
+            val useMessagingStyle = isSmsPkg ||
+                pkg in MESSAGING_STYLE_PACKAGES ||
+                extras.containsKey(Notification.EXTRA_MESSAGES)
+            val payload = extractNotificationPayload(extras, useMessagingStyle)
 
             val parseResult = container.parser.parse(
                 packageName = pkg,
@@ -174,16 +187,52 @@ class PaymentNotificationListenerService : NotificationListenerService() {
         return false
     }
 
-    private fun extractNotificationPayload(extras: Bundle, isSmsPkg: Boolean): NotificationPayload {
+    private fun handleSampleCaptureIfActive(
+        pkg: String,
+        notification: Notification,
+    ) {
+        val session = activeCapture ?: return
+        if (SystemClock.elapsedRealtime() > session.expiresAtElapsedMs) {
+            stopSampleCapture()
+            return
+        }
+        if (pkg != session.targetPackage) return
+
+        val extras = notification.extras ?: return
+        val payload = extractNotificationPayload(extras, useMessagingStyle = true)
+        val cleanTitle = PaymentNotificationParser.sanitizeForMatching(payload.title)
+            .take(MAX_SAMPLE_LENGTH)
+        val cleanBody = PaymentNotificationParser.sanitizeForMatching(payload.bigText)
+            .ifEmpty { PaymentNotificationParser.sanitizeForMatching(payload.text) }
+            .take(MAX_SAMPLE_LENGTH)
+
+        // Ignore unrelated chats or system promos during the capture window.
+        if (!PaymentNotificationParser.looksLikePaymentNotification(cleanTitle, cleanBody)) {
+            return
+        }
+
+        _capturedSample.value = CapturedNotificationSample(
+            packageName = pkg,
+            title = cleanTitle,
+            text = cleanBody,
+            capturedAtMillis = System.currentTimeMillis(),
+        )
+        stopSampleCapture()
+    }
+
+    private fun extractNotificationPayload(
+        extras: Bundle,
+        useMessagingStyle: Boolean,
+    ): NotificationPayload {
         var title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         var text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
         var bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
 
-        if (!isSmsPkg) {
+        if (!useMessagingStyle) {
             return NotificationPayload(title = title, text = text, bigText = bigText)
         }
 
-        // Messaging apps often place the latest SMS inside MessagingStyle EXTRA_MESSAGES.
+        // Messaging apps (SMS, WhatsApp) often place the newest message inside EXTRA_MESSAGES.
         val rawMessages: Array<out Parcelable>? = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 extras.getParcelableArray(Notification.EXTRA_MESSAGES, Parcelable::class.java)
@@ -201,7 +250,7 @@ class PaymentNotificationListenerService : NotificationListenerService() {
         if (lastMessageBundle != null) {
             val msgSender = extractSenderFromMessageBundle(lastMessageBundle)
             val msgText = lastMessageBundle.getCharSequence("text")?.toString()
-            if (!msgSender.isNullOrBlank()) {
+            if (!msgSender.isNullOrBlank() && !msgSender.equals("You", ignoreCase = true)) {
                 title = msgSender
             }
             if (!msgText.isNullOrBlank()) {
@@ -293,7 +342,18 @@ class PaymentNotificationListenerService : NotificationListenerService() {
     companion object {
         private const val MAX_RECENT_APPS = 20
         private const val MAX_RECENT_SENDERS = 15
-        private val SUMMARY_TEXT_REGEX = Regex("""^\d+\s+new\s+messages?$""", RegexOption.IGNORE_CASE)
+        private const val MAX_SAMPLE_LENGTH = 240
+        private val MESSAGING_STYLE_PACKAGES = setOf(
+            "com.whatsapp",
+            "com.whatsapp.w4b",
+        )
+        private val SUMMARY_TEXT_REGEX = Regex(
+            pattern = """^\d+\s+(?:new\s+)?messages?(?:\s+from\s+\d+\s+chats?)?$""",
+            options = setOf(RegexOption.IGNORE_CASE),
+        )
+
+        @Volatile
+        private var activeCapture: CaptureSession? = null
 
         private var instanceRef: WeakReference<PaymentNotificationListenerService>? = null
 
@@ -305,6 +365,42 @@ class PaymentNotificationListenerService : NotificationListenerService() {
 
         private val _recentSmsSenders = MutableStateFlow<List<String>>(emptyList())
         val recentSmsSenders: StateFlow<List<String>> = _recentSmsSenders.asStateFlow()
+
+        private val _capturingPackage = MutableStateFlow<String?>(null)
+        val capturingPackage: StateFlow<String?> = _capturingPackage.asStateFlow()
+
+        private val _captureExpiresAtMillis = MutableStateFlow(0L)
+        val captureExpiresAtMillis: StateFlow<Long> = _captureExpiresAtMillis.asStateFlow()
+
+        private val _capturedSample = MutableStateFlow<CapturedNotificationSample?>(null)
+        val capturedSample: StateFlow<CapturedNotificationSample?> = _capturedSample.asStateFlow()
+
+        fun startSampleCapture(
+            rawPackageName: String,
+            durationSeconds: Int = 60,
+        ): Boolean {
+            val normalizedPkg = PaymentNotificationParser.normalizePackageName(rawPackageName)
+                ?: return false
+            val clampedMs = durationSeconds.coerceIn(15, 180) * 1000L
+            _capturedSample.value = null
+            activeCapture = CaptureSession(
+                targetPackage = normalizedPkg,
+                expiresAtElapsedMs = SystemClock.elapsedRealtime() + clampedMs,
+            )
+            _capturingPackage.value = normalizedPkg
+            _captureExpiresAtMillis.value = System.currentTimeMillis() + clampedMs
+            return true
+        }
+
+        fun stopSampleCapture() {
+            activeCapture = null
+            _capturingPackage.value = null
+            _captureExpiresAtMillis.value = 0L
+        }
+
+        fun clearCapturedSample() {
+            _capturedSample.value = null
+        }
 
         fun clearRecentDiscovery() {
             _recentNotificationPackages.value = emptyList()
