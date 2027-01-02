@@ -16,18 +16,6 @@ enum class SoundboxLanguage(
     }
 }
 
-enum class CustomEndMessageMode(val storageKey: String) {
-    TTS("tts"),
-    AUDIO("audio"),
-    ;
-
-    companion object {
-        fun fromKey(key: String?): CustomEndMessageMode {
-            return entries.firstOrNull { it.storageKey == key } ?: TTS
-        }
-    }
-}
-
 enum class UpiAppOption(
     val packageName: String,
     val displayName: String,
@@ -68,6 +56,54 @@ enum class SmsAppOption(
     }
 }
 
+enum class ChimeMode(
+    val code: String,
+    val displayLabel: String,
+) {
+    DEFAULT_BEEP(code = "default_beep", displayLabel = "Default Beep"),
+    CUSTOM_AUDIO(code = "custom_audio", displayLabel = "Custom Audio"),
+    OFF(code = "off", displayLabel = "Off"),
+    ;
+
+    companion object {
+        fun fromCode(code: String?): ChimeMode {
+            return entries.firstOrNull { it.code == code } ?: DEFAULT_BEEP
+        }
+    }
+}
+
+enum class CustomEndMessageMode(
+    val code: String,
+    val displayLabel: String,
+) {
+    TEXT(code = "text", displayLabel = "Text (TTS)"),
+    AUDIO(code = "audio", displayLabel = "Audio"),
+    BOTH(code = "both", displayLabel = "Both"),
+    ;
+
+    companion object {
+        fun fromCode(code: String?): CustomEndMessageMode {
+            return entries.firstOrNull { it.code == code } ?: TEXT
+        }
+    }
+}
+
+enum class NotificationTemplateField(
+    val code: String,
+    val displayLabel: String,
+) {
+    COMBINED(code = "combined", displayLabel = "Title + Text"),
+    TEXT(code = "text", displayLabel = "Text Only"),
+    TITLE(code = "title", displayLabel = "Title Only"),
+    ;
+
+    companion object {
+        fun fromCode(code: String?): NotificationTemplateField {
+            return entries.firstOrNull { it.code == code } ?: COMBINED
+        }
+    }
+}
+
 data class CustomAppEntry(
     val packageName: String,
     val displayName: String,
@@ -81,12 +117,12 @@ data class CustomBankSenderEntry(
     val enabled: Boolean = true,
 )
 
-data class NotificationFormatTemplate(
+data class NotificationFormatRule(
     val id: String,
     val packageName: String,
-    val label: String = "",
-    val titlePattern: String = "",
-    val bodyPattern: String,
+    val label: String,
+    val pattern: String,
+    val matchField: NotificationTemplateField = NotificationTemplateField.COMBINED,
     val enabled: Boolean = true,
 )
 
@@ -94,7 +130,7 @@ data class CapturedNotificationSample(
     val packageName: String,
     val title: String,
     val text: String,
-    val timestamp: Long,
+    val capturedAtMillis: Long,
 )
 
 data class SoundboxSettings(
@@ -103,16 +139,17 @@ data class SoundboxSettings(
     val language: SoundboxLanguage = SoundboxLanguage.HINDI,
     val speechSpeed: Float = 0.95f,
     val volume: Float = 1.0f,
+    // Kept synced with chimeMode for backward compatibility
     val playChimeBeforeSpeech: Boolean = true,
-    val useCustomChimeAudio: Boolean = false,
-    val customChimeAudioPath: String = "",
-    val customChimeAudioName: String = "",
+    val chimeMode: ChimeMode = ChimeMode.DEFAULT_BEEP,
+    val customChimeFileName: String? = null,
+    val customChimeDisplayName: String? = null,
     val announcePayerName: Boolean = false,
     val customMessageEnabled: Boolean = false,
-    val customMessageMode: CustomEndMessageMode = CustomEndMessageMode.TTS,
     val customMessageText: String = "",
-    val customEndAudioPath: String = "",
-    val customEndAudioName: String = "",
+    val customEndMessageMode: CustomEndMessageMode = CustomEndMessageMode.TEXT,
+    val customEndAudioFileName: String? = null,
+    val customEndAudioDisplayName: String? = null,
     val duplicateFilterEnabled: Boolean = true,
     val duplicateWindowSeconds: Int = 15,
     // Existing PhonePe flags kept intact for compatibility
@@ -130,9 +167,8 @@ data class SoundboxSettings(
     val detectAmazonPay: Boolean = false,
     // Manually added payment or SMS apps
     val customApps: List<CustomAppEntry> = emptyList(),
-    // Per-app notification format templates & strict-only package set
-    val formatTemplates: List<NotificationFormatTemplate> = emptyList(),
-    val templateOnlyPackages: Set<String> = emptySet(),
+    // Per-app exact notification text templates ({amount}, {payer}, *)
+    val notificationFormatRules: List<NotificationFormatRule> = emptyList(),
     // Bank SMS via SMS app notifications (no SMS runtime permission required)
     val detectBankSms: Boolean = false,
     val detectGoogleMessages: Boolean = true,
@@ -169,6 +205,10 @@ data class SoundboxSettings(
             SmsAppOption.SYSTEM_MESSAGES -> detectSystemMessages
             SmsAppOption.SAMSUNG_MESSAGES -> detectSamsungMessages
         }
+    }
+
+    fun enabledFormatRulesFor(packageName: String): List<NotificationFormatRule> {
+        return notificationFormatRules.filter { it.enabled && it.packageName == packageName }
     }
 }
 
@@ -217,6 +257,7 @@ enum class IgnoreReason {
     OUTGOING_PAYMENT,
     CUSTOM_KEYWORD,
     MISSING_INCOMING_KEYWORD,
+    TEMPLATE_NOT_MATCHED,
     NO_AMOUNT_FOUND,
     BELOW_MINIMUM_AMOUNT,
     DUPLICATE,
