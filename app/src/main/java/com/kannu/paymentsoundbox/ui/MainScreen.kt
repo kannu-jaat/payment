@@ -100,6 +100,48 @@ fun MainScreen(
     var currentTab by rememberSaveable { mutableStateOf(SoundboxTab.DASHBOARD) }
     var showDisclosureDialog by remember { mutableStateOf(false) }
 
+    val pickChimeAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        viewModel.importCustomChimeAudio(uri) { result ->
+            result.onSuccess { displayName ->
+                Toast.makeText(
+                    appContext,
+                    "Custom chime saved: $displayName",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }.onFailure { error ->
+                Toast.makeText(
+                    appContext,
+                    error.message ?: "Failed to save custom chime audio",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
+    val pickEndAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        viewModel.importCustomEndAudio(uri) { result ->
+            result.onSuccess { displayName ->
+                Toast.makeText(
+                    appContext,
+                    "Custom end audio saved: $displayName",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }.onFailure { error ->
+                Toast.makeText(
+                    appContext,
+                    error.message ?: "Failed to save custom end audio",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
@@ -108,7 +150,7 @@ fun MainScreen(
             result.onSuccess {
                 Toast.makeText(
                     appContext,
-                    "Backup saved successfully",
+                    "Full backup saved (payments + settings + audio)",
                     Toast.LENGTH_SHORT,
                 ).show()
             }.onFailure { error ->
@@ -127,16 +169,30 @@ fun MainScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         viewModel.importBackupFromUri(uri) { result ->
             result.onSuccess { summary ->
+                val restoredParts = buildList {
+                    if (summary.importedCount > 0) {
+                        add("${summary.importedCount} ${if (summary.importedCount == 1) "entry" else "entries"}")
+                    }
+                    if (summary.settingsRestored) {
+                        add("settings")
+                    }
+                    val audioCount = (if (summary.chimeAudioRestored) 1 else 0) +
+                        (if (summary.customEndAudioRestored) 1 else 0)
+                    if (audioCount > 0) {
+                        add("$audioCount audio ${if (audioCount == 1) "clip" else "clips"}")
+                    }
+                }
+
                 val message = when {
-                    summary.importedCount == 0 && summary.skippedDuplicates > 0 && summary.skippedInvalid == 0 ->
+                    restoredParts.isEmpty() && summary.skippedDuplicates > 0 && summary.skippedInvalid == 0 ->
                         "All ${summary.skippedDuplicates} entries already exist"
-                    summary.importedCount == 0 && summary.skippedInvalid > 0 ->
+                    restoredParts.isEmpty() && summary.skippedInvalid > 0 ->
                         "No valid entries found (${summary.skippedInvalid} skipped)"
-                    summary.importedCount == 0 ->
-                        "No entries found in backup"
+                    restoredParts.isEmpty() ->
+                        "No restorable data found in backup"
                     else -> buildString {
-                        append("Restored ${summary.importedCount} ")
-                        append(if (summary.importedCount == 1) "entry" else "entries")
+                        append("Restored ")
+                        append(restoredParts.joinToString(" + "))
                         if (summary.skippedDuplicates > 0) {
                             append(" • ${summary.skippedDuplicates} duplicates skipped")
                         }
@@ -424,6 +480,106 @@ fun MainScreen(
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             },
+                            onChimeModeChange = viewModel::setChimeMode,
+                            onPickCustomChimeAudio = {
+                                try {
+                                    pickChimeAudioLauncher.launch(arrayOf("audio/*", "application/ogg"))
+                                } catch (_: ActivityNotFoundException) {
+                                    Toast.makeText(
+                                        appContext,
+                                        "No file manager app found to pick audio",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                            onPreviewCustomChime = {
+                                val started = viewModel.previewCustomChime()
+                                if (!started) {
+                                    Toast.makeText(
+                                        appContext,
+                                        "No chime audio uploaded or announcement is playing",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                            onRemoveCustomChimeAudio = {
+                                viewModel.removeCustomChimeAudio()
+                                Toast.makeText(
+                                    appContext,
+                                    "Custom chime removed (back to default beep)",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            },
+                            onCustomEndMessageModeChange = viewModel::setCustomEndMessageMode,
+                            onPickCustomEndAudio = {
+                                try {
+                                    pickEndAudioLauncher.launch(arrayOf("audio/*", "application/ogg"))
+                                } catch (_: ActivityNotFoundException) {
+                                    Toast.makeText(
+                                        appContext,
+                                        "No file manager app found to pick audio",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                            onPreviewCustomEndAudio = {
+                                val started = viewModel.previewCustomEndAudio()
+                                if (!started) {
+                                    Toast.makeText(
+                                        appContext,
+                                        "No end audio uploaded or announcement is playing",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                            onRemoveCustomEndAudio = {
+                                viewModel.removeCustomEndAudio()
+                                Toast.makeText(
+                                    appContext,
+                                    "Custom end audio removed",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            },
+                            onSaveFormatRule = { id, rawPkg, label, pattern, field, enabled ->
+                                val saved = viewModel.saveNotificationFormatRule(
+                                    id = id,
+                                    rawPackageOrPlayUrl = rawPkg,
+                                    label = label,
+                                    pattern = pattern,
+                                    matchField = field,
+                                    enabled = enabled,
+                                )
+                                if (saved) {
+                                    Toast.makeText(
+                                        appContext,
+                                        if (id != null) "Format rule updated" else "Format rule saved",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                                saved
+                            },
+                            onToggleFormatRule = viewModel::setNotificationFormatRuleEnabled,
+                            onRemoveFormatRule = { ruleId ->
+                                viewModel.removeNotificationFormatRule(ruleId)
+                                Toast.makeText(
+                                    appContext,
+                                    "Format rule removed",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            },
+                            onStartSampleCapture = { rawPkg ->
+                                val started = viewModel.startSampleCapture(rawPkg)
+                                if (started) {
+                                    Toast.makeText(
+                                        appContext,
+                                        "Listening for 60s (RAM only)",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                                started
+                            },
+                            onStopSampleCapture = viewModel::stopSampleCapture,
+                            onClearCapturedSample = viewModel::clearCapturedSample,
                         )
                     }
                 }
